@@ -23,6 +23,7 @@ import {
   productFlags,
   sameI18n,
   SIZE_OPTIONS,
+  shopImageSrc,
   slugify,
 } from '../data/catalog.js'
 import { findWilaya, locationLabel, locationSearch, orderCommuneLabel, orderWilayaLabel, wilayas } from '../data/locations.js'
@@ -52,8 +53,8 @@ import { clearSession, readSession, sessionStillValid, writeSession } from '../d
 import { callApi, publicErrorMessage, readStaffToken } from '../lib/api.js'
 import { navigate } from '../lib/route.js'
 import { asI18n, emptyI18n, i18nFilled, trimI18n, useLang } from '../lib/i18n.js'
-import { prepareImage } from '../lib/mockUpload.js'
-import { discardImagekitUrls, uploadPreparedImage } from '../lib/imagekitUpload.js'
+import { prepareImagePair } from '../lib/mockUpload.js'
+import { discardImagekitUrls, uploadPreparedPair } from '../lib/imagekitUpload.js'
 import Toggle from '../components/Toggle.jsx'
 import QtyStepper from '../components/QtyStepper.jsx'
 import BusyDialog from '../components/BusyDialog.jsx'
@@ -293,7 +294,9 @@ function emptyColor(id = `couleur-${Date.now()}`) {
     image: '',
     focus: 'center',
     savedImage: '',
+    savedImageSmall: '',
     pendingBlob: null,
+    pendingSmallBlob: null,
     uploadStatus: 'idle',
     uploadProgress: 0,
     uploadError: '',
@@ -429,7 +432,6 @@ export default function AdminApp({ path }) {
 
   const noteOrderId = section === 'notes' && detailId ? route.params.get('commande') || '' : ''
   const dashboardReq = useApi('admin.dashboard', {}, [lang, reload], Boolean(session && isAdmin && section === 'accueil'))
-  const settingsReq = useApi('shop.settings', {}, [lang, reload], Boolean(session && (section === 'commandes' || section === 'notes')))
   const productReq = useApi(
     'admin.product.get',
     { id: detailId },
@@ -523,17 +525,40 @@ export default function AdminApp({ path }) {
   }
 
   const [detailOrder, setDetailOrder] = useState(null)
+  const [detailNote, setDetailNote] = useState(null)
+  const [detailProducts, setDetailProducts] = useState([])
+  const [detailSettings, setDetailSettings] = useState(null)
+
+  function applyDetailPayload(payload) {
+    if (!payload?.order) return
+    setDetailOrder(payload.order)
+    if (Array.isArray(payload.products)) setDetailProducts(payload.products)
+    if (payload.settings) setDetailSettings(payload.settings)
+    if (payload.note) setDetailNote(payload.note)
+  }
 
   useEffect(() => {
-    const orderId = section === 'commandes' && detailId ? detailId : noteOrderId
-    if (!session || !orderId || (section !== 'commandes' && section !== 'notes')) {
+    if (!session || !detailId || (section !== 'commandes' && section !== 'notes')) {
       setDetailOrder(null)
+      setDetailNote(null)
+      setDetailProducts([])
+      setDetailSettings(null)
       return undefined
     }
     let cancelled = false
+    const orderId = section === 'notes' ? noteOrderId : detailId
+    if (!orderId) {
+      setDetailOrder(null)
+      setDetailNote(null)
+      return undefined
+    }
     loadAdminOrder(orderId).then((result) => {
       if (cancelled || !result.ok || !result.payload?.order) return
-      setDetailOrder(result.payload.order)
+      applyDetailPayload(result.payload)
+      if (section === 'notes') {
+        const found = result.payload.note || (result.payload.order.staffNotes || []).find((item) => item.id === detailId)
+        setDetailNote(found || null)
+      }
     })
     return () => {
       cancelled = true
@@ -547,12 +572,12 @@ export default function AdminApp({ path }) {
     detailOrder && detailId
       ? {
           order: detailOrder,
-          note: (detailOrder.staffNotes || []).find((item) => item.id === detailId),
+          note: detailNote?.id === detailId ? detailNote : (detailOrder.staffNotes || []).find((item) => item.id === detailId),
         }
       : null
   const selectedProduct = productReq.payload?.product || null
   const selectedCategory = categoryReq.payload?.category || null
-  const settings = settingsReq.payload?.settings || { homePrice: 800, deskPrice: 600, shopOpen: true }
+  const settings = detailSettings || { homePrice: 800, deskPrice: 600, shopOpen: true }
   const bump = () => setReload((value) => value + 1)
 
   return (
@@ -614,7 +639,7 @@ export default function AdminApp({ path }) {
           <OrderDetail
             key={selectedOrder.id}
             order={selectedOrder}
-            products={[]}
+            products={detailProducts}
             settings={settings}
             session={session}
             onStatus={async (status) => {
@@ -625,7 +650,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return
                 }
-                bump()
+                applyDetailPayload(result.payload)
                 flash(t('admin.statusSaved'))
               })
             }}
@@ -636,7 +661,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return false
                 }
-                bump()
+                applyDetailPayload(result.payload)
                 flash(t('admin.itemsSaved'))
                 return true
               })
@@ -648,7 +673,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return
                 }
-                bump()
+                applyDetailPayload(result.payload)
                 flash(t('admin.noteSaved'))
               })
             }}
@@ -660,7 +685,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return
                 }
-                bump()
+                applyDetailPayload(result.payload)
                 flash(t('admin.noteDeleted'))
               })
             }}
@@ -717,7 +742,7 @@ export default function AdminApp({ path }) {
           <NoteDetail
             order={detailOrder?.id === selectedNote.order.id ? detailOrder : selectedNote.order}
             note={selectedNote.note}
-            products={[]}
+            products={detailProducts}
             settings={settings}
             session={session}
             onStatus={async (status) => {
@@ -728,7 +753,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return
                 }
-                bump()
+                applyDetailPayload(result.payload)
                 flash(t('admin.statusSaved'))
               })
             }}
@@ -739,6 +764,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return false
                 }
+                applyDetailPayload(result.payload)
                 flash(t('admin.itemsSaved'))
                 return true
               })
@@ -750,6 +776,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return
                 }
+                applyDetailPayload(result.payload)
                 flash(t('admin.noteSaved'))
               })
             }}
@@ -757,6 +784,7 @@ export default function AdminApp({ path }) {
               await runBusy(t('admin.busy'), async () => {
                 const result = await setOrderNoteHandled(selectedNote.order.id, selectedNote.note.id, handled)
                 if (!result.ok) flash(result.message)
+                else applyDetailPayload(result.payload)
               })
             }}
             onDeleteNote={async (noteId) => {
@@ -768,6 +796,7 @@ export default function AdminApp({ path }) {
                 }
                 flash(t('admin.noteDeleted'))
                 if (noteId === selectedNote.note.id) navigate('/admin/notes')
+                else applyDetailPayload(result.payload)
               })
             }}
             onDeleteOrder={async () => {
@@ -1394,7 +1423,7 @@ function ProductsBoard({ reload = 0 }) {
             const cover = product.image ? { image: product.image, focus: product.focus || 'center' } : productCover(product)
             return (
               <a className="admin-product" key={product.id} href={`#/admin/produits/${product.id}`}>
-                <img src={cover.image} alt="" style={{ objectPosition: cover.focus }} />
+                <img src={shopImageSrc(cover.image, 240)} alt="" style={{ objectPosition: cover.focus }} />
                 <div>
                   <strong>{loc(product.name)}</strong>
                   <span>{formatPrice(product.price, lang)}</span>
@@ -1460,7 +1489,7 @@ function CategoriesBoard({ reload = 0 }) {
             const count = category.product_count || 0
             return (
               <a className="admin-category" key={category.id} href={`#/admin/categories/${category.id}`}>
-                <img src={category.image} alt="" />
+                <img src={shopImageSrc(category.image, 240)} alt="" />
                 <div>
                   <strong>{loc(category.name)}</strong>
                   <span>{loc(category.detail)}</span>
@@ -1685,6 +1714,8 @@ function OrderDetail({
   const [matches, setMatches] = useState([])
   const [lineProducts, setLineProducts] = useState(products)
   useEffect(() => {
+    setLineProducts(products)
+    if (products.length) return undefined
     const ids = [...new Set((order.items || []).map((item) => item.productId).filter(Boolean))]
     if (!ids.length) return undefined
     let cancelled = false
@@ -1694,7 +1725,7 @@ function OrderDetail({
     return () => {
       cancelled = true
     }
-  }, [order.id, lang])
+  }, [products, order.id, lang])
   useEffect(() => {
     if (!searchOpen && !editing) return undefined
     let cancelled = false
@@ -1853,10 +1884,14 @@ function OrderDetail({
             {(editing ? draft : order.items).map((item, index) => {
               const product = findOrderProduct(editProducts, item)
               const color = findOrderColor(product, item)
-              const cover = product ? productCover(product, color?.id) : null
+              const cover = item.image
+                ? { image: item.image, focus: item.focus || 'center' }
+                : product
+                  ? productCover(product, color?.id)
+                  : null
               return (
                 <article className="order-line" key={lineKey(item, index)}>
-                  {cover ? <img src={cover.image} alt="" style={{ objectPosition: cover.focus }} /> : <span className="order-line-fallback" />}
+                  {cover ? <img src={shopImageSrc(cover.image, 240)} alt="" style={{ objectPosition: cover.focus }} /> : <span className="order-line-fallback" />}
                   <div>
                     <strong>{loc(item.name)}</strong>
                     <span>
@@ -1923,7 +1958,7 @@ function OrderDetail({
                   const cover = productCover(product)
                   return (
                     <button className="order-search-item" key={product.id} type="button" onClick={() => addProduct(product)}>
-                      <img src={cover.image} alt="" style={{ objectPosition: cover.focus }} />
+                      <img src={shopImageSrc(cover.image, 240)} alt="" style={{ objectPosition: cover.focus }} />
                       <span>
                         <strong>{loc(product.name)}</strong>
                         <em>
@@ -1948,7 +1983,7 @@ function OrderDetail({
               return (
                 <article className="order-edit-line" key={lineKey(item, index)}>
                   <div className="order-edit-top">
-                    {cover ? <img src={cover.image} alt="" style={{ objectPosition: cover.focus }} /> : <span className="order-line-fallback" />}
+                    {cover ? <img src={shopImageSrc(cover.image, 240)} alt="" style={{ objectPosition: cover.focus }} /> : <span className="order-line-fallback" />}
                     <div>
                       <strong>{loc(item.name)}</strong>
                       <span>{formatPrice(item.price, lang)}</span>
@@ -2188,7 +2223,9 @@ function ProductForm({ product, categories, onSave, onDelete }) {
           ...color,
           name: asI18n(color.name),
           savedImage: color.image || '',
+          savedImageSmall: color.imageSmall || '',
           pendingBlob: null,
+          pendingSmallBlob: null,
           uploadStatus: color.image ? 'ready' : 'idle',
           uploadProgress: color.image ? 100 : 0,
           uploadError: '',
@@ -2255,8 +2292,8 @@ function ProductForm({ product, categories, onSave, onDelete }) {
     }
     patchColor(colorId, { uploadStatus: 'uploading', uploadProgress: 0, uploadError: '' })
     try {
-      const blob = await prepareImage(file)
-      const preview = URL.createObjectURL(blob)
+      const pair = await prepareImagePair(file)
+      const preview = URL.createObjectURL(pair.large)
       setForm((current) => ({
         ...current,
         colors: current.colors.map((color) => {
@@ -2264,7 +2301,8 @@ function ProductForm({ product, categories, onSave, onDelete }) {
           if (String(color.image || '').startsWith('blob:')) URL.revokeObjectURL(color.image)
           return {
             ...color,
-            pendingBlob: blob,
+            pendingBlob: pair.large,
+            pendingSmallBlob: pair.small,
             image: preview,
             uploadStatus: 'ready',
             uploadProgress: 100,
@@ -2311,13 +2349,14 @@ function ProductForm({ product, categories, onSave, onDelete }) {
       for (let index = 0; index < form.colors.length; index += 1) {
         const color = form.colors[index]
         let image = color.savedImage || ''
+        let imageSmall = color.savedImageSmall || ''
         if (color.pendingBlob) {
           const pendingIndex = pending.findIndex((item) => item.id === color.id)
           setProgress({
             label: t('upload.progressUpload', { current: pendingIndex + 1, total: pending.length }),
             value: Math.round(((pendingIndex) / totalSteps) * 100),
           })
-          image = await uploadPreparedImage(color.pendingBlob, {
+          const uploaded = await uploadPreparedPair(color.pendingBlob, color.pendingSmallBlob, {
             token: readStaffToken(),
             onProgress: (value) => {
               const base = pendingIndex / totalSteps
@@ -2327,11 +2366,15 @@ function ProductForm({ product, categories, onSave, onDelete }) {
               })
             },
           })
-          uploadedRef.current = [...uploadedRef.current, image]
+          image = uploaded.image
+          imageSmall = uploaded.imageSmall
+          uploadedRef.current = [...uploadedRef.current, image, imageSmall]
           patchColor(color.id, {
             image,
             savedImage: image,
+            savedImageSmall: imageSmall,
             pendingBlob: null,
+            pendingSmallBlob: null,
             uploadStatus: 'ready',
             uploadProgress: 100,
           })
@@ -2341,6 +2384,7 @@ function ProductForm({ product, categories, onSave, onDelete }) {
           name: trimI18n(color.name),
           hex: color.hex,
           image,
+          imageSmall,
           focus: color.focus || 'center',
         })
       }

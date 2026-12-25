@@ -29,6 +29,20 @@ function readLastOrder() {
   }
 }
 
+function settingsFromHome(payload) {
+  if (!payload) return null
+  return {
+    homePrice: payload.delivery_prices?.home ?? 800,
+    deskPrice: payload.delivery_prices?.desk ?? 600,
+    hours: payload.hours || '',
+    heroKicker: payload.hero_section?.kicker || '',
+    heroTitle: payload.hero_section?.title || '',
+    heroSeason: payload.hero_section?.season || '',
+    heroText: payload.hero_section?.text || '',
+    shopOpen: payload.shop_open !== false,
+  }
+}
+
 function setMeta(name, content, attr = 'name') {
   let node = document.querySelector(`meta[${attr}="${name}"]`)
   if (!node) {
@@ -139,6 +153,7 @@ export default function App() {
   const lastShopPath = useRef('/')
   const [bootLeaving, setBootLeaving] = useState(false)
   const [booting, setBooting] = useState(true)
+  const [settingsMemory, setSettingsMemory] = useState(null)
 
   const cartCount = useMemo(() => cart.reduce((sum, line) => sum + line.qty, 0), [cart])
 
@@ -166,7 +181,16 @@ export default function App() {
   )
   const categoriesReq = useApi('shop.categories', { page: pageNumber }, [lang, pageNumber], pagePath === '/categories')
   const productReq = useApi('shop.product', { id: productId }, [lang, productId], Boolean(productId))
-  const settingsReq = useApi('shop.settings', {}, [lang], !isAdmin && !isHome)
+  const settingsInMemory = settingsMemory?.lang === lang
+  const settingsNeeded =
+    !isAdmin &&
+    !isHome &&
+    (cartOpen ||
+      pagePath === '/commande' ||
+      pagePath.startsWith('/aide/') ||
+      pagePath === '/boutique' ||
+      pagePath === '/categories')
+  const settingsReq = useApi('shop.settings', {}, [lang], settingsNeeded && !settingsInMemory)
   const cartIds = cart.map((line) => line.productId).join(',')
   const cartReq = useApi(
     'shop.cart',
@@ -175,19 +199,22 @@ export default function App() {
     !isAdmin && cart.length > 0 && (cartOpen || pagePath === '/commande'),
   )
 
-  const settings =
-    (isHome ? homeReq.payload && {
-      homePrice: homeReq.payload.delivery_prices?.home ?? 800,
-      deskPrice: homeReq.payload.delivery_prices?.desk ?? 600,
-      hours: homeReq.payload.hours || '',
-      heroKicker: homeReq.payload.hero_section?.kicker || '',
-      heroTitle: homeReq.payload.hero_section?.title || '',
-      heroSeason: homeReq.payload.hero_section?.season || '',
-      heroText: homeReq.payload.hero_section?.text || '',
-      shopOpen: homeReq.payload.shop_open !== false,
-    } : null) ||
-    (productReq.payload ? { shopOpen: productReq.payload.shop_open !== false, ...(settingsReq.payload?.settings || {}) } : null) ||
-    settingsReq.payload?.settings || { homePrice: 800, deskPrice: 600, hours: '', shopOpen: true }
+  useEffect(() => {
+    const next = settingsFromHome(homeReq.payload) || settingsReq.payload?.settings
+    if (!next) return
+    setSettingsMemory({ lang, settings: next })
+  }, [homeReq.payload, settingsReq.payload, lang])
+
+  const rememberedSettings = settingsInMemory ? settingsMemory.settings : null
+  const settings = {
+    homePrice: 800,
+    deskPrice: 600,
+    hours: '',
+    shopOpen: true,
+    ...(rememberedSettings || {}),
+    ...(settingsReq.payload?.settings || {}),
+    ...(productReq.payload ? { shopOpen: productReq.payload.shop_open !== false } : {}),
+  }
 
   const lookupProducts = cartReq.payload?.products || cartProducts
 
@@ -377,7 +404,9 @@ export default function App() {
         : pagePath.startsWith('/produit/')
           ? productReq
           : pagePath.startsWith('/aide/') || pagePath === '/commande'
-            ? settingsReq
+            ? settingsInMemory
+              ? { loading: false, error: '' }
+              : settingsReq
             : { loading: false, error: '' }
 
   if (activeReq.loading) {

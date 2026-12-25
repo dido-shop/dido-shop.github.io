@@ -24,6 +24,11 @@ export function readStaffToken() {
   }
 }
 
+function bearerFor(action, token, anonKey) {
+  if (String(action || '').startsWith('shop.')) return anonKey
+  return token || anonKey
+}
+
 export async function callApi(action, body = {}, token = readStaffToken()) {
   const baseUrl = import.meta.env.VITE_SUPABASE_URL
   const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
@@ -39,7 +44,7 @@ export async function callApi(action, body = {}, token = readStaffToken()) {
   const headers = {
     'Content-Type': 'application/json',
     apikey: anonKey,
-    Authorization: `Bearer ${token || anonKey}`,
+    Authorization: `Bearer ${bearerFor(action, token, anonKey)}`,
   }
 
   let response

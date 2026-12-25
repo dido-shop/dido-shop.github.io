@@ -1,5 +1,5 @@
 import { readEnvelope } from './envelope.js'
-import { IMAGE_OUTPUT } from './mockUpload.js'
+import { IMAGE_OUTPUT, IMAGE_SMALL } from './mockUpload.js'
 
 const IMAGEKIT_UPLOAD_URL = 'https://upload.imagekit.io/api/v1/files/upload'
 
@@ -98,11 +98,11 @@ function uploadToImagekit(blob, auth, onProgress) {
   })
 }
 
-export async function uploadPreparedImage(blob, { token, onProgress } = {}) {
+export async function uploadPreparedImage(blob, { token, onProgress, maxBytes = IMAGE_OUTPUT.maxBytes } = {}) {
   if (!blob || typeof blob.size !== 'number') {
     throw new Error('image')
   }
-  if (blob.size > IMAGE_OUTPUT.maxBytes) {
+  if (blob.size > maxBytes) {
     throw new Error('too-large')
   }
 
@@ -111,6 +111,19 @@ export async function uploadPreparedImage(blob, { token, onProgress } = {}) {
   const url = await uploadToImagekit(blob, auth, onProgress)
   reportProgress(onProgress, 100)
   return url
+}
+
+export async function uploadPreparedPair(large, small, { token, onProgress } = {}) {
+  const image = await uploadPreparedImage(large, {
+    token,
+    onProgress: (value) => reportProgress(onProgress, Math.round(value * 0.7)),
+  })
+  const imageSmall = await uploadPreparedImage(small, {
+    token,
+    maxBytes: IMAGE_SMALL.maxBytes,
+    onProgress: (value) => reportProgress(onProgress, 70 + Math.round(value * 0.3)),
+  })
+  return { image, imageSmall }
 }
 
 export async function discardImagekitUrls(urls, token) {

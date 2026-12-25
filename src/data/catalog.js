@@ -236,10 +236,28 @@ export const shopContact = {
   facebook: 'https://www.facebook.com/share/1AXd2NK8N1/?mibextid=wwXIfr',
 }
 
+export function smallImageSrc(url) {
+  const value = String(url || '')
+  if (!value) return ''
+  if (value.includes('/categories/library/s/') || value.includes('/products/s/')) return value.split('?')[0]
+  if (value.includes('/categories/library/')) return value.split('?')[0].replace('/categories/library/', '/categories/library/s/')
+  if (value.includes('/products/') && !value.includes('ik.imagekit.io')) {
+    return value.split('?')[0].replace('/products/', '/products/s/')
+  }
+  if (value.includes('ik.imagekit.io')) {
+    const bare = value.split('?')[0]
+    return `${bare}?tr=w-240,q-40`
+  }
+  return value
+}
+
 export function shopImageSrc(url, width) {
   const value = String(url || '')
-  if (!value.includes('ik.imagekit.io') || !width) return value
-  const bare = value.split('?')[0]
+  const list = Number(width) > 0 && Number(width) <= 640
+  const source = list ? smallImageSrc(value) : value
+  if (!source.includes('ik.imagekit.io') || !width) return source
+  if (source.includes('tr=')) return source
+  const bare = source.split('?')[0]
   return `${bare}?tr=w-${width}`
 }
 

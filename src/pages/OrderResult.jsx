@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { deliveryKey, formatPrice } from '../data/catalog.js'
+import { orderCommuneLabel, orderWilayaLabel } from '../data/locations.js'
 import { callApi } from '../lib/api.js'
 import { useLang } from '../lib/i18n.js'
 import { isolateLtr } from '../components/PhoneText.jsx'
@@ -7,6 +8,7 @@ import { isolateLtr } from '../components/PhoneText.jsx'
 export default function OrderResult({ order }) {
   const { t, loc, lang } = useLang()
   const [current, setCurrent] = useState(order)
+  const loadedLang = useRef(lang)
 
   useEffect(() => {
     setCurrent(order)
@@ -14,6 +16,8 @@ export default function OrderResult({ order }) {
 
   useEffect(() => {
     if (!order?.id || !order?.phone) return undefined
+    if (loadedLang.current === lang) return undefined
+    loadedLang.current = lang
     let cancelled = false
     callApi('shop.order.receipt', { id: order.id, phone: order.phone }).then((result) => {
       if (!cancelled && result.ok && result.payload?.order) setCurrent(result.payload.order)
@@ -57,7 +61,7 @@ export default function OrderResult({ order }) {
           <div className="result-grid">
             <div>
               <span>{t('result.wilaya')}</span>
-              <strong>{orderWilayaLabel(order, lang)}</strong>
+              <strong>{orderWilayaLabel(view, lang)}</strong>
             </div>
             <div>
               <span>{t('result.delivery')}</span>
@@ -65,7 +69,7 @@ export default function OrderResult({ order }) {
             </div>
             <div>
               <span>{t('result.commune')}</span>
-              <strong>{orderCommuneLabel(order, lang)}</strong>
+              <strong>{orderCommuneLabel(view, lang)}</strong>
             </div>
             <div>
               <span>{t('result.payment')}</span>
@@ -74,7 +78,7 @@ export default function OrderResult({ order }) {
           </div>
 
           <div className="result-summary">
-            {view.items.map((item) => (
+            {(view.items || []).map((item) => (
               <div className="summary-row" key={`${loc(item.name)}-${item.size}-${loc(item.color)}`}>
                 <span>
                   {loc(item.name)}

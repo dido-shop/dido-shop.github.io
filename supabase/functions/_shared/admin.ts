@@ -9,6 +9,7 @@ import {
   type StaffSession,
 } from './auth.ts'
 import { deleteUnusedImagekitUrls } from './imagekit.ts'
+import { smallImageUrl } from './images.ts'
 
 type Json = Record<string, unknown>
 type I18n = { fr: string; en: string; ar: string }
@@ -24,6 +25,7 @@ type CategoryRow = {
   name: unknown
   detail: unknown
   image: string
+  image_small?: string | null
   sort_order: number
 }
 
@@ -33,6 +35,7 @@ type ColorRow = {
   name: unknown
   hex: string
   image: string
+  image_small?: string | null
   focus: string
   sort_order: number
 }
@@ -145,7 +148,7 @@ type AdminProduct = {
   cut: I18n
   care: I18n
   sizes: string[]
-  colors: Array<{ id: string; name: I18n; hex: string; image: string; focus: string }>
+  colors: Array<{ id: string; name: I18n; hex: string; image: string; imageSmall: string; focus: string }>
 }
 
 type AdminCategory = {
@@ -153,6 +156,7 @@ type AdminCategory = {
   name: I18n
   detail: I18n
   image: string
+  imageSmall: string
 }
 
 type AdminSettings = {
@@ -231,6 +235,8 @@ export async function handleAdmin(
         return await adminOrderDelete(body, supabaseAdmin)
       case 'admin.notes.list':
         return await adminNotesList(body, supabaseAdmin)
+      case 'admin.note.get':
+        return await adminNoteGet(body, supabaseAdmin)
       case 'admin.note.create':
         return await adminNoteCreate(body, supabaseAdmin, session)
       case 'admin.note.handled':
@@ -409,9 +415,9 @@ async function adminOrdersList(body: Json, supabaseAdmin: SupabaseAdmin) {
 async function adminOrderGet(body: Json, supabaseAdmin: SupabaseAdmin) {
   const id = String(body.id ?? '').trim()
   if (!id) return fail(CODES.validation, 'Order id is required', 400)
-  const order = await loadOrder(supabaseAdmin, id)
-  if (!order) return fail(CODES.notFound, 'Order not found', 404)
-  return ok({ order: localizeOrder(order, readLang(body.lang)) })
+  const payload = await orderScreenPayload(supabaseAdmin, id, readLang(body.lang))
+  if (!payload) return fail(CODES.notFound, 'Order not found', 404)
+  return ok(payload)
 }
 
 async function adminOrderStatus(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
@@ -422,7 +428,10 @@ async function adminOrderStatus(body: Json, supabaseAdmin: SupabaseAdmin, sessio
 
   const current = await loadOrder(supabaseAdmin, id)
   if (!current) return fail(CODES.notFound, 'Order not found', 404)
-  if (current.status === status) return ok({ order: localizeOrder(current, readLang(body.lang)) })
+  if (current.status === status) {
+    const payload = await orderScreenPayload(supabaseAdmin, id, readLang(body.lang))
+    return ok(payload || { order: localizeOrder(current, readLang(body.lang)) })
+  }
   if (!canSetStatus(current.status, status, session.role)) {
     return fail(CODES.forbidden, 'Status change is not allowed', 403)
   }
@@ -431,8 +440,8 @@ async function adminOrderStatus(body: Json, supabaseAdmin: SupabaseAdmin, sessio
   if (error) return fail(CODES.server, error.message || 'Could not update status', 500)
 
   await insertHistory(supabaseAdmin, id, session, 'status', { from: current.status, to: status })
-  const order = await loadOrder(supabaseAdmin, id)
-  return ok({ order: order ? localizeOrder(order, readLang(body.lang)) : null })
+  const payload = await orderScreenPayload(supabaseAdmin, id, readLang(body.lang))
+  return ok(payload || { order: null })
 }
 
 async function adminOrderItems(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
@@ -504,8 +513,8 @@ async function adminOrderItems(body: Json, supabaseAdmin: SupabaseAdmin, session
   if (orderError) return fail(CODES.server, orderError.message || 'Could not update order totals', 500)
 
   await insertHistory(supabaseAdmin, id, session, 'items', {})
-  const order = await loadOrder(supabaseAdmin, id)
-  return ok({ order: order ? localizeOrder(order, readLang(body.lang)) : null })
+  const payload = await orderScreenPayload(supabaseAdmin, id, readLang(body.lang))
+  return ok(payload || { order: null })
 }
 
 async function adminOrderDelete(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -541,12 +550,28 @@ async function adminNotesList(body: Json, supabaseAdmin: SupabaseAdmin) {
   }
   if (error) return fail(CODES.server, error.message || 'Could not load notes', 500)
   const notes = ((data || []) as Array<NoteRow & { orders?: { customer?: string; phone?: string } | null }>).map((note) => ({
-    ...mapNote(note),
+    id: note.id,
+    text: note.text,
+    handled: note.handled === true,
+    authorName: note.author_name || '',
+    createdAt: note.created_at,
     orderId: note.order_id,
     customer: note.orders?.customer || '',
     phone: note.orders?.phone || '',
   }))
   return ok({ ...pagePayload('notes', notes, Number(count || 0), page, pageSize), authors })
+}
+
+async function adminNoteGet(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const id = String(body.id ?? body.noteId ?? '').trim()
+  if (!id) return fail(CODES.validation, 'Note id is required', 400)
+  const { data, error } = await supabaseAdmin.from('order_notes').select('*').eq('id', id).maybeSingle()
+  if (error) return fail(CODES.server, error.message || 'Could not load note', 500)
+  if (!data) return fail(CODES.notFound, 'Note not found', 404)
+  const note = data as NoteRow
+  const payload = await orderScreenPayload(supabaseAdmin, note.order_id, readLang(body.lang))
+  if (!payload) return fail(CODES.notFound, 'Order not found', 404)
+  return ok({ note: slimNote(mapNote(note)), ...payload })
 }
 
 async function adminNoteCreate(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
@@ -569,8 +594,8 @@ async function adminNoteCreate(body: Json, supabaseAdmin: SupabaseAdmin, session
   const { error } = await supabaseAdmin.from('order_notes').insert(note)
   if (error) return fail(CODES.server, error.message || 'Could not save note', 500)
   await insertHistory(supabaseAdmin, orderId, session, 'note', { text })
-  const order = await loadOrder(supabaseAdmin, orderId)
-  return ok({ note: mapNote(note as NoteRow), order: order ? localizeOrder(order, readLang(body.lang)) : null })
+  const payload = await orderScreenPayload(supabaseAdmin, orderId, readLang(body.lang))
+  return ok({ note: slimNote(mapNote(note as NoteRow)), ...(payload || { order: null }) })
 }
 
 async function adminNoteHandled(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -590,8 +615,11 @@ async function adminNoteHandled(body: Json, supabaseAdmin: SupabaseAdmin) {
 
   const { error } = await supabaseAdmin.from('order_notes').update({ handled: body.handled }).eq('id', noteId)
   if (error) return fail(CODES.server, error.message || 'Could not update note', 500)
-  const order = await loadOrder(supabaseAdmin, orderId)
-  return ok({ note: mapNote({ ...(data as NoteRow), handled: body.handled }), order: order ? localizeOrder(order, readLang(body.lang)) : null })
+  const payload = await orderScreenPayload(supabaseAdmin, orderId, readLang(body.lang))
+  return ok({
+    note: slimNote(mapNote({ ...(data as NoteRow), handled: body.handled })),
+    ...(payload || { order: null }),
+  })
 }
 
 async function adminNoteDelete(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
@@ -611,8 +639,8 @@ async function adminNoteDelete(body: Json, supabaseAdmin: SupabaseAdmin, session
 
   const { error } = await supabaseAdmin.from('order_notes').delete().eq('id', noteId).eq('order_id', orderId)
   if (error) return fail(CODES.server, error.message || 'Could not delete note', 500)
-  const order = await loadOrder(supabaseAdmin, orderId)
-  return ok({ id: noteId, order: order ? localizeOrder(order, readLang(body.lang)) : null })
+  const payload = await orderScreenPayload(supabaseAdmin, orderId, readLang(body.lang))
+  return ok({ id: noteId, ...(payload || { order: null }) })
 }
 
 async function adminProductsList(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -685,7 +713,7 @@ async function adminProductsSearch(body: Json, supabaseAdmin: SupabaseAdmin) {
         id: color.id,
         name: localize(color.name, lang),
         hex: color.hex,
-        image: color.image,
+        image: color.imageSmall || smallImageUrl(color.image),
         focus: color.focus,
       })),
     })),
@@ -711,6 +739,7 @@ async function adminProductSave(body: Json, supabaseAdmin: SupabaseAdmin) {
     const colorName = trimI18n(color.name)
     const hex = String(color.hex || '')
     const image = String(color.image || '')
+    const imageSmall = smallImageUrl(image, color.imageSmall || color.image_small)
     if (!i18nFilled(colorName) || !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex) || !image) {
       return fail(CODES.validation, 'Each color needs a name, hex and image', 400)
     }
@@ -719,6 +748,7 @@ async function adminProductSave(body: Json, supabaseAdmin: SupabaseAdmin) {
       name: colorName,
       hex,
       image,
+      imageSmall,
       focus: String(color.focus || 'center'),
     })
   }
@@ -776,6 +806,7 @@ async function adminProductSave(body: Json, supabaseAdmin: SupabaseAdmin) {
       name: color.name,
       hex: color.hex,
       image: color.image,
+      image_small: color.imageSmall,
       focus: color.focus,
       sort_order: index,
     })),
@@ -802,9 +833,9 @@ async function adminProductSave(body: Json, supabaseAdmin: SupabaseAdmin) {
   }
 
   const product = await loadProduct(supabaseAdmin, id)
-  const previousUrls = (existing?.colors || []).map((color) => color.image)
-  const nextUrls = new Set(colors.map((color) => String(color.image || '').split('?')[0]))
-  const staleUrls = previousUrls.filter((url) => !nextUrls.has(String(url || '').split('?')[0]))
+  const previousUrls = (existing?.colors || []).flatMap((color) => [color.image, color.imageSmall])
+  const nextUrls = new Set(colors.flatMap((color) => [color.image, color.imageSmall].map((url) => String(url || '').split('?')[0])))
+  const staleUrls = previousUrls.filter((url) => url && !nextUrls.has(String(url).split('?')[0]))
   if (staleUrls.length) {
     const referenced = await referencedProductImages(supabaseAdmin)
     await deleteUnusedImagekitUrls(staleUrls, referenced)
@@ -817,7 +848,7 @@ async function adminProductDelete(body: Json, supabaseAdmin: SupabaseAdmin) {
   if (!id) return fail(CODES.validation, 'Product id is required', 400)
   const existing = await loadProduct(supabaseAdmin, id)
   if (!existing) return fail(CODES.notFound, 'Product not found', 404)
-  const imageUrls = (existing.colors || []).map((color) => color.image)
+  const imageUrls = (existing.colors || []).flatMap((color) => [color.image, color.imageSmall])
   const { error } = await supabaseAdmin.from('products').delete().eq('id', id)
   if (error) return fail(CODES.server, error.message || 'Could not delete product', 500)
   if (imageUrls.length) {
@@ -828,11 +859,12 @@ async function adminProductDelete(body: Json, supabaseAdmin: SupabaseAdmin) {
 }
 
 async function referencedProductImages(supabaseAdmin: SupabaseAdmin) {
-  const { data, error } = await supabaseAdmin.from('product_colors').select('image')
+  const { data, error } = await supabaseAdmin.from('product_colors').select('image, image_small')
   if (error) return new Set<string>()
   return new Set(
-    ((data || []) as Array<{ image?: string }>)
-      .map((row) => String(row.image || '').split('?')[0])
+    ((data || []) as Array<{ image?: string; image_small?: string }>)
+      .flatMap((row) => [row.image, row.image_small])
+      .map((url) => String(url || '').split('?')[0])
       .filter(Boolean),
   )
 }
@@ -858,7 +890,7 @@ async function adminCategoriesList(body: Json, supabaseAdmin: SupabaseAdmin) {
     id: category.id,
     name: localize(category.name, lang),
     detail: localize(category.detail, lang),
-    image: category.image,
+    image: category.imageSmall || smallImageUrl(category.image),
     product_count: counts.get(category.id) || 0,
   }))
   return ok(pagePayload('categories', rows, filtered.length, page, pageSize))
@@ -888,6 +920,7 @@ async function adminCategorySave(body: Json, supabaseAdmin: SupabaseAdmin) {
   const name = trimI18n(input.name)
   const detail = trimI18n(input.detail)
   const image = String(input.image || '').trim()
+  const imageSmall = smallImageUrl(image, input.imageSmall || input.image_small)
   if (!i18nFilled(name) || !i18nFilled(detail)) {
     return fail(CODES.validation, 'Category name and detail are required', 400)
   }
@@ -901,11 +934,12 @@ async function adminCategorySave(body: Json, supabaseAdmin: SupabaseAdmin) {
     name,
     detail,
     image,
+    image_small: imageSmall,
     sort_order: existing ? undefined : await nextSortOrder(supabaseAdmin, 'categories', false),
   }
 
   if (existing) {
-    const { error } = await supabaseAdmin.from('categories').update({ name, detail, image }).eq('id', id)
+    const { error } = await supabaseAdmin.from('categories').update({ name, detail, image, image_small: imageSmall }).eq('id', id)
     if (error) return fail(CODES.server, error.message || 'Could not save category', 500)
   } else {
     const { error } = await supabaseAdmin.from('categories').insert(row)
@@ -1243,16 +1277,114 @@ function orderListRow(
   }
 }
 
+function slimNote(note: ReturnType<typeof mapNote>) {
+  return {
+    id: note.id,
+    text: note.text,
+    handled: note.handled,
+    authorName: note.authorName,
+    createdAt: note.createdAt,
+  }
+}
+
+function slimHistory(event: ReturnType<typeof mapHistory>) {
+  return {
+    id: event.id,
+    at: event.at,
+    actorName: event.actorName,
+    action: event.action,
+    ...(event.from ? { from: event.from } : {}),
+    ...(event.to ? { to: event.to } : {}),
+  }
+}
+
 function localizeOrder(order: ReturnType<typeof mapOrder>, lang: Lang) {
   return {
-    ...order,
+    id: order.id,
+    customer: order.customer,
+    phone: order.phone,
+    wilayaCode: order.wilayaCode,
     wilaya: localizedWilaya(order.wilayaCode, order.wilaya, lang),
     commune: localizedCommune(order.wilayaCode, order.commune, lang),
+    delivery: order.delivery,
+    note: order.note,
+    status: order.status,
+    subtotal: order.subtotal,
+    packages: order.packages,
+    deliveryPrice: order.deliveryPrice,
+    total: order.total,
+    date: order.date,
+    createdAt: order.createdAt,
     items: order.items.map((item) => ({
-      ...item,
+      productId: item.productId,
+      colorId: item.colorId,
       name: localize(item.name, lang),
+      size: item.size,
       color: localize(item.color, lang),
+      qty: item.qty,
+      price: item.price,
+      image: item.image || '',
+      focus: item.focus || 'center',
     })),
+    staffNotes: order.staffNotes.map(slimNote),
+    history: order.history.map(slimHistory),
+  }
+}
+
+async function loadLineProducts(supabaseAdmin: SupabaseAdmin, order: ReturnType<typeof mapOrder>) {
+  const ids = [...new Set(order.items.map((item) => item.productId).filter(Boolean))]
+  if (!ids.length) return [] as AdminProduct[]
+  const { data, error } = await supabaseAdmin.from('products').select('*').in('id', ids)
+  if (error) throw new Error(error.message || 'Could not load order products')
+  return attachAdminColors(supabaseAdmin, (data || []) as ProductRow[])
+}
+
+function withItemImages(order: ReturnType<typeof mapOrder>, products: AdminProduct[]) {
+  return {
+    ...order,
+    items: order.items.map((item) => {
+      const product = findProduct(products, item)
+      const color = findColor(product, item)
+      return {
+        ...item,
+        image: color?.imageSmall || smallImageUrl(color?.image) || '',
+        focus: color?.focus || 'center',
+      }
+    }),
+  }
+}
+
+function slimOrderProduct(product: AdminProduct, lang: Lang) {
+  return {
+    id: product.id,
+    name: localize(product.name, lang),
+    price: product.price,
+    available: product.available,
+    mainColorId: product.mainColorId,
+    packageCoeff: product.packageCoeff,
+    sizes: product.sizes,
+    colors: product.colors.map((color) => ({
+      id: color.id,
+      name: localize(color.name, lang),
+      hex: color.hex,
+      image: color.imageSmall || smallImageUrl(color.image),
+      focus: color.focus,
+    })),
+  }
+}
+
+async function orderScreenPayload(supabaseAdmin: SupabaseAdmin, id: string, lang: Lang) {
+  const order = await loadOrder(supabaseAdmin, id)
+  if (!order) return null
+  const [products, settings] = await Promise.all([loadLineProducts(supabaseAdmin, order), loadSettings(supabaseAdmin)])
+  return {
+    order: localizeOrder(withItemImages(order, products), lang),
+    products: products.map((product) => slimOrderProduct(product, lang)),
+    settings: {
+      homePrice: settings?.homePrice ?? 800,
+      deskPrice: settings?.deskPrice ?? 600,
+      shopOpen: settings?.shopOpen !== false,
+    },
   }
 }
 
@@ -1392,7 +1524,7 @@ async function loadCoverMap(supabaseAdmin: SupabaseAdmin, rows: ProductRow[]) {
   if (!rows.length) return covers
   const { data, error } = await supabaseAdmin
     .from('product_colors')
-    .select('product_id, id, image, focus, sort_order')
+    .select('product_id, id, image, image_small, focus, sort_order')
     .in('product_id', rows.map((row) => row.id))
     .order('sort_order', { ascending: true })
   if (error) throw new Error(error.message || 'Could not load product colors')
@@ -1405,7 +1537,7 @@ async function loadCoverMap(supabaseAdmin: SupabaseAdmin, rows: ProductRow[]) {
   for (const row of rows) {
     const colors = byProduct.get(row.id) || []
     const chosen = colors.find((color) => color.id === row.main_color_id) || colors[0]
-    covers.set(row.id, { image: chosen?.image || '', focus: chosen?.focus || 'center' })
+    covers.set(row.id, { image: smallImageUrl(chosen?.image, chosen?.image_small), focus: chosen?.focus || 'center' })
   }
   return covers
 }
@@ -1474,6 +1606,8 @@ function mapOrder(row: OrderRow, items: OrderItemRow[], notes: NoteRow[], histor
         color: item.color ? asI18n(item.color) : emptyI18n(),
         qty: Number(item.qty || 0),
         price: Number(item.price || 0),
+        image: '',
+        focus: 'center',
       })),
     staffNotes: notes.map(mapNote),
     history: history.map(mapHistory),
@@ -1501,6 +1635,8 @@ function mapHistory(row: HistoryRow) {
     actorName: row.actor_name || '',
     actorRole: row.actor_role || '',
     action: row.action,
+    from: extra.from,
+    to: extra.to,
     ...extra,
   }
 }
@@ -1515,6 +1651,7 @@ function mapProduct(row: ProductRow, colors: ColorRow[]): AdminProduct {
       name: asI18n(color.name),
       hex: color.hex,
       image: color.image,
+      imageSmall: smallImageUrl(color.image, color.image_small),
       focus: color.focus || 'center',
     }))
   return {
@@ -1544,6 +1681,7 @@ function mapCategory(row: CategoryRow): AdminCategory {
     name: asI18n(row.name),
     detail: asI18n(row.detail),
     image: row.image || '',
+    imageSmall: smallImageUrl(row.image, row.image_small),
   }
 }
 

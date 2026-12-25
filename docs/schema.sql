@@ -7,6 +7,7 @@ create table if not exists categories (
   name jsonb not null,
   detail jsonb not null,
   image text not null,
+  image_small text,
   sort_order integer not null default 0
 );
 
@@ -35,6 +36,7 @@ create table if not exists product_colors (
   name jsonb not null,
   hex text not null,
   image text not null,
+  image_small text,
   focus text not null default 'center',
   sort_order integer not null default 0,
   primary key (product_id, id)

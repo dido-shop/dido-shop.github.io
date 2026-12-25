@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { categoryImages } from '../data/categoryImages.js'
+import { shopImageSrc } from '../data/catalog.js'
 import { useLang } from '../lib/i18n.js'
 
 export default function CategoryImagePicker({ open, value, onSelect, onClose }) {
@@ -62,7 +63,7 @@ export default function CategoryImagePicker({ open, value, onSelect, onClose }) 
                 aria-selected={value === item.src}
                 onClick={() => onSelect(item.src)}
               >
-                <img src={item.src} alt="" />
+                <img src={shopImageSrc(item.src, 240)} alt="" />
                 <span>{loc(item.label)}</span>
               </button>
             ))}

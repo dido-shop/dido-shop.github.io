@@ -8,6 +8,16 @@ export const IMAGE_OUTPUT = {
   maxBytes: 300 * 1024,
 }
 
+export const IMAGE_SMALL = {
+  width: 240,
+  height: 300,
+  type: 'image/webp',
+  fallbackType: 'image/jpeg',
+  quality: 0.52,
+  minQuality: 0.32,
+  maxBytes: 24 * 1024,
+}
+
 function centerCrop(image, targetWidth, targetHeight) {
   const targetRatio = targetWidth / targetHeight
   const sourceRatio = image.width / image.height
@@ -43,48 +53,57 @@ function canvasToBlob(canvas, type, quality) {
   })
 }
 
-async function encodeUnderLimit(canvas) {
-  const types = [IMAGE_OUTPUT.type, IMAGE_OUTPUT.fallbackType]
+async function encodeUnderLimit(canvas, spec) {
+  const types = [spec.type, spec.fallbackType]
   for (const type of types) {
-    for (let quality = IMAGE_OUTPUT.quality; quality >= IMAGE_OUTPUT.minQuality - 0.001; quality -= 0.08) {
+    for (let quality = spec.quality; quality >= spec.minQuality - 0.001; quality -= 0.08) {
       const blob = await canvasToBlob(canvas, type, Number(quality.toFixed(2)))
       if (blob.type && blob.type !== type) continue
-      if (blob.size <= IMAGE_OUTPUT.maxBytes) return blob
+      if (blob.size <= spec.maxBytes) return blob
     }
   }
   throw new Error('too-large')
 }
 
-export function prepareImage(file) {
+function drawCropped(image, spec) {
+  const canvas = document.createElement('canvas')
+  canvas.width = spec.width
+  canvas.height = spec.height
+  const context = canvas.getContext('2d')
+  const crop = centerCrop(image, spec.width, spec.height)
+  context.drawImage(image, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, spec.width, spec.height)
+  return canvas
+}
+
+function loadImage(file) {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
       reject(new Error('image'))
       return
     }
-
     const url = URL.createObjectURL(file)
     const image = new Image()
-    image.onload = async () => {
-      try {
-        const canvas = document.createElement('canvas')
-        canvas.width = IMAGE_OUTPUT.width
-        canvas.height = IMAGE_OUTPUT.height
-        const context = canvas.getContext('2d')
-        const crop = centerCrop(image, IMAGE_OUTPUT.width, IMAGE_OUTPUT.height)
-        context.drawImage(image, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, IMAGE_OUTPUT.width, IMAGE_OUTPUT.height)
-        URL.revokeObjectURL(url)
-        const blob = await encodeUnderLimit(canvas)
-        resolve(blob)
-      } catch (error) {
-        URL.revokeObjectURL(url)
-        reject(error instanceof Error ? error : new Error('image'))
-      }
+    image.onload = () => {
+      URL.revokeObjectURL(url)
+      resolve(image)
     }
     image.onerror = () => {
       URL.revokeObjectURL(url)
       reject(new Error('image'))
     }
     image.src = url
+  })
+}
+
+export function prepareImage(file) {
+  return prepareImagePair(file).then((pair) => pair.large)
+}
+
+export function prepareImagePair(file) {
+  return loadImage(file).then(async (image) => {
+    const large = await encodeUnderLimit(drawCropped(image, IMAGE_OUTPUT), IMAGE_OUTPUT)
+    const small = await encodeUnderLimit(drawCropped(image, IMAGE_SMALL), IMAGE_SMALL)
+    return { large, small }
   })
 }
 

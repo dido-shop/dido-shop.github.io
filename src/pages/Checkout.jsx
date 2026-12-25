@@ -62,11 +62,11 @@ export default function Checkout({
   const packages = packageCount(availableLines)
   const wilaya = getWilaya(form.wilaya)
   const commune = getCommune(form.wilaya, form.commune)
-  const unitDelivery = form.delivery === 'home' ? settings.homePrice : settings.deskPrice
+  const unitDelivery = form.delivery === 'home' ? settings?.homePrice ?? 800 : settings?.deskPrice ?? 600
   const deliveryPrice = packages * unitDelivery
   const total = subtotal + deliveryPrice
   const detailsReady = Boolean(form.name.trim() && isDzPhone(form.phone) && wilaya && commune)
-  const confirmReady = detailsReady && consent && unavailableLines.length === 0 && settings.shopOpen !== false
+  const confirmReady = detailsReady && consent && unavailableLines.length === 0 && settings?.shopOpen !== false
 
   function update(field, value) {
     setForm((current) => ({

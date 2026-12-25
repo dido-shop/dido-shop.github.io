@@ -1,4 +1,5 @@
 import { CODES, fail, ok, pagePayload } from './envelope.ts'
+import { smallImageUrl } from './images.ts'
 import { asI18n, localize, pageRange, readLang, readPage, type I18n, type Lang } from './lang.ts'
 import locations from './locations.json' with { type: 'json' }
 
@@ -18,6 +19,7 @@ type CategoryRow = {
   name: unknown
   detail: unknown
   image: string
+  image_small?: string | null
   sort_order: number
 }
 
@@ -27,6 +29,7 @@ type ColorRow = {
   name: unknown
   hex: string
   image: string
+  image_small?: string | null
   focus: string
   sort_order: number
 }
@@ -79,7 +82,7 @@ type ShopProduct = {
   cut: I18n
   care: I18n
   sizes: string[]
-  colors: Array<{ id: string; name: I18n; hex: string; image: string; focus: string }>
+  colors: Array<{ id: string; name: I18n; hex: string; image: string; imageSmall: string; focus: string }>
 }
 
 type ShopCategory = {
@@ -87,6 +90,7 @@ type ShopCategory = {
   name: I18n
   detail: I18n
   image: string
+  imageSmall: string
 }
 
 type ShopSettings = {
@@ -580,6 +584,7 @@ function mapCategory(row: CategoryRow): ShopCategory {
     name: asI18n(row.name),
     detail: asI18n(row.detail),
     image: row.image || '',
+    imageSmall: smallImageUrl(row.image, row.image_small),
   }
 }
 
@@ -593,6 +598,7 @@ function mapProduct(row: ProductRow, colors: ColorRow[]): ShopProduct {
       name: asI18n(color.name),
       hex: color.hex,
       image: color.image,
+      imageSmall: smallImageUrl(color.image, color.image_small),
       focus: color.focus || 'center',
     }))
   const mainColorId = row.main_color_id || mappedColors[0]?.id || ''
@@ -622,7 +628,7 @@ function slimCategory(category: ShopCategory, lang: Lang) {
     id: category.id,
     name: localize(category.name, lang),
     detail: localize(category.detail, lang),
-    image: category.image,
+    image: category.imageSmall || category.image,
   }
 }
 
@@ -642,7 +648,7 @@ function slimProduct(product: ShopProduct, lang: Lang) {
       id: color.id,
       name: localize(color.name, lang),
       hex: color.hex,
-      image: color.image,
+      image: color.imageSmall || color.image,
       focus: color.focus,
     })),
   }
@@ -651,6 +657,13 @@ function slimProduct(product: ShopProduct, lang: Lang) {
 function detailProduct(product: ShopProduct, lang: Lang) {
   return {
     ...slimProduct(product, lang),
+    colors: product.colors.map((color) => ({
+      id: color.id,
+      name: localize(color.name, lang),
+      hex: color.hex,
+      image: color.image,
+      focus: color.focus,
+    })),
     description: localize(product.description, lang),
     material: localize(product.material, lang),
     cut: localize(product.cut, lang),

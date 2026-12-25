@@ -100,7 +100,9 @@ One request, one response. Hero text, hours, category names, and product text ar
 - `categories.Item_count` is the total listed shop-category count, used for the all-categories button (`Item_count > 4`).
 - Default delivery prices in DB: home `800`, desk `600`.
 
-A slim shop product contains `id`, `name`, `blurb`, `price`, `flags`, `available`, `category`, `mainColorId`, `packageCoeff`, `sizes`, and `colors` (`id`, `name`, `hex`, `image`, `focus`).
+A slim shop product contains `id`, `name`, `blurb`, `price`, `flags`, `available`, `category`, `mainColorId`, `packageCoeff`, `sizes`, and `colors` (`id`, `name`, `hex`, `image`, `focus`). List, cart, home, and related products use the small image. `shop.product` uses the large image.
+
+Each catalog image has a large file and a small file. The browser compresses both, then uploads both to ImageKit. Lists show the small image. Product details show the large image. Local category library images follow the same split.
 
 ## Actions
 
@@ -128,14 +130,15 @@ A shared product link uses `shop.product` only.
 - `staff.session`
 - `admin.dashboard` admin only. Counts, chart series, 6 latest slim order rows, and unavailable product rows.
 - `admin.orders.list` `{ page, query?, status?, dateRange?, wilaya?, delivery? }`
-- `admin.order.get` `{ id }`
-- `admin.order.status` `{ id, status }`
-- `admin.order.items` `{ id, items }` admin and confirmer
+- `admin.order.get` `{ id }` returns the slim order, the line products needed to edit it, and delivery prices. The screen uses this response and does not fetch the order again.
+- `admin.order.status` `{ id, status }` returns the same order screen payload
+- `admin.order.items` `{ id, items }` admin and confirmer. Returns the same order screen payload
 - `admin.order.delete` `{ id }` admin only
 - `admin.notes.list` `{ page, query?, author?, handled? }`. Payload also includes `authors` (`id`, `name`) for the notes filter.
-- `admin.note.create` `{ orderId, text }`
-- `admin.note.handled` `{ orderId, noteId, handled }`
-- `admin.note.delete` `{ orderId, noteId }` admin only
+- `admin.note.get` `{ id }` returns the note plus the same order screen payload. Opening a note from the list uses `admin.order.get` for the related order, which is the one screen request.
+- `admin.note.create` `{ orderId, text }` returns the note and the updated order screen payload
+- `admin.note.handled` `{ orderId, noteId, handled }` returns the note and the updated order screen payload
+- `admin.note.delete` `{ orderId, noteId }` admin only. Returns the updated order screen payload
 - `admin.products.list` `{ page, query?, availability?, category? }` admin and confirmer
 - `admin.product.get` `{ id }` admin only, all three languages
 - `admin.products.search` `{ query }` up to 8 slim matches, admin and confirmer

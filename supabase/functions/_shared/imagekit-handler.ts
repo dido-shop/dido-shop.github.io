@@ -50,11 +50,12 @@ type ImageAdmin = {
 }
 
 async function referencedImageUrls(supabaseAdmin: ImageAdmin) {
-  const { data, error } = await supabaseAdmin.from('product_colors').select('image')
+  const { data, error } = await supabaseAdmin.from('product_colors').select('image, image_small')
   if (error) throw new Error(error.message || 'Could not read product images')
   return new Set(
-    ((data || []) as Array<{ image?: string }>)
-      .map((row) => String(row.image || '').split('?')[0])
+    ((data || []) as Array<{ image?: string; image_small?: string }>)
+      .flatMap((row) => [row.image, row.image_small])
+      .map((url) => String(url || '').split('?')[0])
       .filter(Boolean),
   )
 }
