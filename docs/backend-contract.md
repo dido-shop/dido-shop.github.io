@@ -86,7 +86,7 @@ Page sizes:
 - Admin categories: 12
 - Admin confirmers: 10
 
-Homepage previews stay capped, not paged: 8 products and 4 categories, plus `Item_count`.
+Homepage previews stay capped, not paged: 4 products and 4 categories, plus `Item_count`.
 
 ## Homepage
 
@@ -94,8 +94,8 @@ Homepage previews stay capped, not paged: 8 products and 4 categories, plus `Ite
 
 One request, one response. Hero text, hours, category names, and product text are strings in the requested language.
 
-- `products.products` contains at most 8 available featured slim products.
-- `products.Item_count` is the total available product count, used for the show-more button (`Item_count > 8`).
+- `products.products` contains at most 4 available featured slim products.
+- `products.Item_count` is the total available product count, used for the show-more button (`Item_count > 4`).
 - `categories.categories` contains at most 4 shop categories that currently have at least one available product.
 - `categories.Item_count` is the total listed shop-category count, used for the all-categories button (`Item_count > 4`).
 - Default delivery prices in DB: home `800`, desk `600`.
@@ -116,9 +116,9 @@ Auth header for staff actions: `Authorization: Bearer <session_token>`
 - `shop.products` `{ page, category? }`
 - `shop.categories` `{ page }`
 - `shop.product` `{ id }` returns the full product, `shop_open`, and up to 4 related slim products
-- `shop.cart` `{ productIds }` returns cart line fields for those products
+- `shop.cart` `{ productIds }` returns cart line fields for those products. The shop cart stores those fields locally and calls this action only after the language changes.
 - `shop.settings` returns delivery prices, hours, and shop-open
-- `shop.order.create` writes the order, its items, and the created-history row in one database transaction. The confirmation is returned in the requested language.
+- `shop.order.create` writes the order, its items, and the created-history row in one database transaction. The response returns `id`, `status`, and the backend totals: `subtotal`, `packages`, `deliveryPrice`, `total`, plus each item `price`. Customer details stay on the client for the confirmation page.
 - `shop.order.receipt` `{ id, phone }` returns that confirmation again in the requested language
 
 A shared product link uses `shop.product` only.

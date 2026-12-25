@@ -135,7 +135,7 @@ export async function handleShop(action: string, body: Json, supabaseAdmin: Supa
       case 'shop.settings':
         return await shopSettings(supabaseAdmin, lang)
       case 'shop.order.create':
-        return await shopOrderCreate(payload, supabaseAdmin, lang)
+        return await shopOrderCreate(payload, supabaseAdmin)
       case 'shop.order.receipt':
         return await shopOrderReceipt(payload, supabaseAdmin, lang)
       default:
@@ -156,7 +156,7 @@ async function shopHome(supabaseAdmin: SupabaseAdmin, lang: Lang) {
 
   const featured = await loadProductsByIds(
     supabaseAdmin,
-    availableMeta.slice(0, 8).map((product) => product.id),
+    availableMeta.slice(0, 4).map((product) => product.id),
   )
   const listedCategories = shopCategoriesFromMeta(categories, availableMeta)
 
@@ -250,7 +250,7 @@ async function shopSettings(supabaseAdmin: SupabaseAdmin, lang: Lang) {
   })
 }
 
-async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin, lang: Lang) {
+async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin) {
   const settings = await loadSettings(supabaseAdmin)
   if (!settings) return fail(CODES.server, 'Settings not found', 500)
   if (!settings.shopOpen) return fail(CODES.validation, 'Shop is closed')
@@ -324,7 +324,6 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin, lang: L
   const total = subtotal + deliveryPrice
   const note = String(body.note ?? '').trim()
   const createdAt = new Date()
-  const dateIso = dateIsoFrom(createdAt)
 
   const historyAt = createdAt.toISOString()
   const { data: createdId, error: createError } = await supabaseAdmin.rpc('create_shop_order', {
@@ -354,36 +353,21 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin, lang: L
     return fail(CODES.server, createError?.message || 'Could not create order', 500)
   }
   const orderId = String(createdId)
-  const historyId = `evt-created-${orderId}`
 
   return ok({
-    order: confirmationOrder(
-      {
-        id: orderId,
-        customer,
-        phone,
-        wilayaCode: wilaya.code,
-        wilaya: localize(wilaya, lang),
-        commune: localize(commune, lang),
-        delivery,
-        note,
-        items: lines.map((line) => ({
-          productId: line.product.id,
-          colorId: line.colorId,
-          name: localize(line.product.name, lang),
-          size: line.size,
-          color: localize(line.color, lang),
-          qty: line.qty,
-          price: line.price,
-        })),
-        subtotal,
-        packages,
-        deliveryPrice,
-        total,
-        status: 'Nouvelle',
-        date: dateIso,
-      },
-    ),
+    id: orderId,
+    status: 'Nouvelle',
+    subtotal,
+    packages,
+    deliveryPrice,
+    total,
+    items: lines.map((line) => ({
+      productId: line.product.id,
+      colorId: line.colorId,
+      size: line.size,
+      qty: line.qty,
+      price: line.price,
+    })),
   })
 }
 

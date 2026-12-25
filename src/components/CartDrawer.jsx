@@ -200,12 +200,6 @@ export default function CartDrawer({
               <span>{t('cart.packages')}</span>
               <strong>{formatPackages(packages, t)}</strong>
             </div>
-            <p>
-              {t('cart.deliveryHint', {
-                home: formatPrice(settings.homePrice, lang),
-                desk: formatPrice(settings.deskPrice, lang),
-              })}
-            </p>
             {hasUnavailable && <p className="form-error">{t('cart.removeUnavailable')}</p>}
             {shopClosed && <p className="form-error">{t('cart.shopClosed')}</p>}
             {hasUnavailable || shopClosed ? (
@@ -217,9 +211,6 @@ export default function CartDrawer({
                 {t('cart.checkout')}
               </a>
             )}
-            <button className="btn btn-soft" type="button" onClick={onClose}>
-              {t('cart.continue')}
-            </button>
           </div>
         )}
       </aside>

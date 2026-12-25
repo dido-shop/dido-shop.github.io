@@ -1,14 +1,25 @@
-import { useMemo, useState } from 'react'
-import { filterProducts, formatPackageFit, formatPrice, getProduct, productCover, productFlags, shopImageSrc } from '../data/catalog.js'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import gsap from 'gsap'
+import { useGSAP } from '@gsap/react'
+import {
+  defaultSize,
+  formatPackageFit,
+  formatPrice,
+  productCover,
+  productFlags,
+  shopImageSrc,
+} from '../data/catalog.js'
 import ProductCard from '../components/ProductCard.jsx'
 import QtyStepper from '../components/QtyStepper.jsx'
 import { useLang } from '../lib/i18n.js'
 
+gsap.registerPlugin(useGSAP)
+
 export default function Product({
-  productId,
   product,
   related = [],
-  cart,
+  cart = [],
+  loading = false,
   shopOpen = true,
   onAddToCart,
   onOpenCart,
@@ -16,24 +27,47 @@ export default function Product({
   onRemoveProduct,
 }) {
   const { t, loc, lang } = useLang()
+  const imageRef = useRef(null)
   const [size, setSize] = useState('')
-  const [colorId, setColorId] = useState(product?.mainColorId || product?.colors?.[0]?.id || '')
-  const [qty, setQty] = useState(1)
+  const [colorId, setColorId] = useState('')
   const [error, setError] = useState('')
-  const [added, setAdded] = useState(false)
+
+  useEffect(() => {
+    if (!product) return
+    setColorId(product.mainColorId || product.colors?.[0]?.id || '')
+    setSize(defaultSize(product))
+    setError('')
+  }, [product?.id])
 
   const cover = useMemo(() => (product ? productCover(product, colorId) : null), [product, colorId])
+  const lines = cart.filter((line) => line.productId === product?.id)
+  const selectedLine = lines.find((line) => line.colorId === colorId && line.size === size) || null
+
+  useGSAP(
+    () => {
+      if (!imageRef.current || !cover?.image) return
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+      gsap.fromTo(imageRef.current, { autoAlpha: 0.4 }, { autoAlpha: 1, duration: 0.28, ease: 'power2.out' })
+    },
+    { dependencies: [cover?.image] },
+  )
 
   if (!product) {
     return (
       <main className="page">
         <section className="section">
           <div className="wrap narrow">
-            <h1>{t('product.missing')}</h1>
-            <p>{t('product.missingText')}</p>
-            <a className="btn btn-dark" href="#/boutique">
-              {t('product.back')}
-            </a>
+            {loading ? (
+              <p className="muted-note">{t('product.loading')}</p>
+            ) : (
+              <>
+                <h1>{t('product.missing')}</h1>
+                <p>{t('product.missingText')}</p>
+                <a className="btn btn-dark" href="#/boutique">
+                  {t('product.back')}
+                </a>
+              </>
+            )}
           </div>
         </section>
       </main>
@@ -43,6 +77,7 @@ export default function Product({
   const unavailable = product.available === false
   const locked = unavailable || shopOpen === false
   const name = loc(product.name)
+  const flag = productFlags(product)[0]
 
   function handleAdd() {
     if (locked) return
@@ -54,27 +89,64 @@ export default function Product({
       setError(t('product.pickSize'))
       return
     }
-    onAddToCart(product, size, qty, colorId)
+    onAddToCart(product, size, 1, colorId)
     setError('')
-    setAdded(true)
-    window.clearTimeout(handleAdd.timer)
-    handleAdd.timer = window.setTimeout(() => setAdded(false), 1800)
   }
+
+  function changeQty(next) {
+    if (!selectedLine) return
+    if (next <= 0) {
+      onSetLineQty(selectedLine.lineId, 0)
+      return
+    }
+    onSetLineQty(selectedLine.lineId, next)
+  }
+
+  const purchase = (
+    <PurchaseControl
+      unavailable={unavailable}
+      shopOpen={shopOpen}
+      locked={locked}
+      line={selectedLine}
+      onAdd={handleAdd}
+      onChangeQty={changeQty}
+    />
+  )
 
   return (
     <main className="page product-page">
-      <section className="section">
+      <section className="section product-hero">
         <div className="wrap product-layout">
-          <div className="product-gallery">
-            <img src={shopImageSrc(cover.image, 800)} alt={name} decoding="async" style={{ objectPosition: cover.focus }} />
+          <div className="product-gallery-block">
+            <div className="product-gallery">
+              <img
+                ref={imageRef}
+                src={shopImageSrc(cover.image, 800)}
+                alt={name}
+                decoding="async"
+                style={{ objectPosition: cover.focus }}
+              />
+            </div>
+            <ColorChoices
+              colors={product.colors}
+              colorId={colorId}
+              colorName={loc(cover.color?.name)}
+              locked={locked}
+              onPick={(id) => {
+                setColorId(id)
+                setError('')
+              }}
+            />
           </div>
+
           <div className="product-detail">
-            <p className="eyebrow">
-              {productFlags(product)[0] ? t(`flag.${productFlags(product)[0]}`) : t('product.winter')}
-            </p>
+            <a className="product-back" href="#/boutique">
+              {t('product.back')}
+            </a>
+            <p className="eyebrow">{flag ? t(`flag.${flag}`) : t('product.winter')}</p>
             <h1>{name}</h1>
             <strong className="product-price">{formatPrice(product.price, lang)}</strong>
-            <p>{loc(product.description)}</p>
+            <p className="product-copy">{loc(product.description)}</p>
             {(loc(product.material) || loc(product.cut) || loc(product.care)) && (
               <ul className="product-facts">
                 {loc(product.material) && (
@@ -100,32 +172,7 @@ export default function Product({
             <p className="muted-note">{t('product.volume', { fit: formatPackageFit(product.packageCoeff, t) })}</p>
 
             {unavailable && <p className="form-error">{t('product.unavailable')}</p>}
-            {!unavailable && shopOpen === false && (
-              <p className="form-error">{t('product.shopClosed')}</p>
-            )}
-
-            <div className="choice-block">
-              <span>{t('sheet.color', { name: loc(cover.color?.name) })}</span>
-              <div className="color-row">
-                {product.colors.map((color) => (
-                  <button
-                    key={color.id}
-                    className={`color-btn${colorId === color.id ? ' is-active' : ''}`}
-                    type="button"
-                    aria-label={loc(color.name)}
-                    aria-pressed={colorId === color.id}
-                    disabled={locked}
-                    onClick={() => {
-                      setColorId(color.id)
-                      setError('')
-                    }}
-                  >
-                    <span style={{ background: color.hex }} />
-                    {loc(color.name)}
-                  </button>
-                ))}
-              </div>
-            </div>
+            {!unavailable && shopOpen === false && <p className="form-error">{t('product.shopClosed')}</p>}
 
             <div className="choice-block">
               <span>{t('sheet.size')}</span>
@@ -147,60 +194,23 @@ export default function Product({
               </div>
             </div>
 
-            <div className="choice-block">
-              <span>{t('qty.label')}</span>
-              <QtyStepper value={qty} onChange={setQty} min={1} disabled={locked} />
-            </div>
-
             {error && <p className="form-error">{error}</p>}
-
-            <div className="product-actions">
-              <button
-                className={`btn btn-dark${added ? ' is-added' : ''}`}
-                type="button"
-                onClick={handleAdd}
-                disabled={locked}
-              >
-                {unavailable
-                  ? t('product.unavailableBtn')
-                  : shopOpen === false
-                    ? t('product.closedBtn')
-                    : added
-                      ? t('product.added')
-                      : t('product.addQty', { count: qty })}
-              </button>
-              <button className="btn btn-soft" type="button" onClick={onOpenCart}>
-                {t('product.viewCart')}
-              </button>
-            </div>
             <p className="muted-note">{t('product.payNote')}</p>
           </div>
+          <div className="product-buy">{purchase}</div>
         </div>
       </section>
 
       <div className="product-sticky-bar">
-        <div>
+        <div className="product-sticky-copy">
           <strong>{formatPrice(product.price, lang)}</strong>
-          {error && <span>{error}</span>}
+          {error ? <span>{error}</span> : <small>{size ? `${t('sheet.size')} ${size === 'Unique' ? t('size.Unique') : size}` : t('product.pickSize')}</small>}
         </div>
-        <button
-          className={`btn btn-dark${added ? ' is-added' : ''}`}
-          type="button"
-          onClick={handleAdd}
-          disabled={locked}
-        >
-          {unavailable
-            ? t('product.unavailableBtn')
-            : shopOpen === false
-              ? t('product.closedBtn')
-              : added
-                ? t('product.added')
-                : t('product.addQty', { count: qty })}
-        </button>
+        <div className="product-sticky-action">{purchase}</div>
       </div>
 
       {related.length > 0 && (
-        <section className="section section-soft">
+        <section className="section section-soft product-related">
           <div className="wrap">
             <div className="section-head">
               <h2>{t('product.related')}</h2>
@@ -223,5 +233,56 @@ export default function Product({
         </section>
       )}
     </main>
+  )
+}
+
+function ColorChoices({ colors, colorId, colorName, locked, onPick }) {
+  const { t, loc } = useLang()
+  return (
+    <div className="choice-block product-colors">
+      <span>{t('sheet.color', { name: colorName })}</span>
+      <div className="color-row">
+        {colors.map((color) => (
+          <button
+            key={color.id}
+            className={`color-btn${colorId === color.id ? ' is-active' : ''}`}
+            type="button"
+            aria-label={loc(color.name)}
+            aria-pressed={colorId === color.id}
+            disabled={locked}
+            onClick={() => onPick(color.id)}
+          >
+            <span style={{ background: color.hex }} />
+            {loc(color.name)}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function PurchaseControl({ unavailable, shopOpen, locked, line, onAdd, onChangeQty }) {
+  const { t } = useLang()
+  if (unavailable) {
+    return (
+      <button className="btn btn-dark" type="button" disabled>
+        {t('product.unavailableBtn')}
+      </button>
+    )
+  }
+  if (shopOpen === false) {
+    return (
+      <button className="btn btn-dark" type="button" disabled>
+        {t('product.closedBtn')}
+      </button>
+    )
+  }
+  if (line) {
+    return <QtyStepper value={line.qty} onChange={onChangeQty} disabled={locked} />
+  }
+  return (
+    <button className="btn btn-dark" type="button" onClick={onAdd} disabled={locked}>
+      {t('card.add')}
+    </button>
   )
 }

@@ -9,13 +9,13 @@ export const IMAGE_OUTPUT = {
 }
 
 export const IMAGE_SMALL = {
-  width: 240,
-  height: 300,
+  width: 480,
+  height: 600,
   type: 'image/webp',
   fallbackType: 'image/jpeg',
-  quality: 0.52,
-  minQuality: 0.32,
-  maxBytes: 24 * 1024,
+  quality: 0.8,
+  minQuality: 0.64,
+  maxBytes: 90 * 1024,
 }
 
 function centerCrop(image, targetWidth, targetHeight) {
@@ -70,6 +70,8 @@ function drawCropped(image, spec) {
   canvas.width = spec.width
   canvas.height = spec.height
   const context = canvas.getContext('2d')
+  context.imageSmoothingEnabled = true
+  context.imageSmoothingQuality = 'high'
   const crop = centerCrop(image, spec.width, spec.height)
   context.drawImage(image, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, spec.width, spec.height)
   return canvas

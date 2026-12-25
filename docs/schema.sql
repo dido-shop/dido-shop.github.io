@@ -176,6 +176,29 @@ $$;
 revoke all on function public.admin_usage_stats() from public, anon, authenticated;
 grant execute on function public.admin_usage_stats() to service_role;
 
+-- Next shop order number comes from a sequence, not a scan of existing orders.
+create sequence if not exists public.order_number_seq;
+
+select setval(
+  'public.order_number_seq',
+  greatest(
+    coalesce(
+      (
+        select max(
+          case
+            when id ~ '^DS-[0-9]+$' then substring(id from 4)::integer
+            else null
+          end
+        )
+        from public.orders
+      ),
+      1100
+    ),
+    1100
+  ),
+  true
+);
+
 -- Create a shop order, its items, and the created-history row in one transaction.
 create or replace function public.create_shop_order(
   p_customer text,
@@ -199,7 +222,6 @@ set search_path = public
 as $$
 declare
   v_id text;
-  v_highest integer := 1100;
   v_attempt integer;
   v_item jsonb;
   v_index integer := 0;
@@ -209,16 +231,7 @@ begin
   end if;
 
   for v_attempt in 1..5 loop
-    select coalesce(max(
-      case
-        when id ~ '^DS-[0-9]+$' then substring(id from 4)::integer
-        else null
-      end
-    ), 1100)
-      into v_highest
-      from orders;
-
-    v_id := 'DS-' || (v_highest + 1)::text;
+    v_id := 'DS-' || nextval('public.order_number_seq')::text;
 
     begin
       insert into orders (
@@ -278,3 +291,6 @@ revoke all on function public.create_shop_order(
 grant execute on function public.create_shop_order(
   text, text, text, text, text, text, text, integer, integer, integer, integer, timestamptz, jsonb
 ) to service_role;
+
+revoke all on sequence public.order_number_seq from public, anon, authenticated;
+grant usage, select on sequence public.order_number_seq to service_role;

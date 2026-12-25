@@ -15,17 +15,68 @@ import Help from './pages/Help.jsx'
 import AdminApp from './admin/AdminApp.jsx'
 import { useHashRoute } from './lib/route.js'
 import { createShopOrder } from './data/store.js'
-import { publicErrorMessage } from './lib/api.js'
+import { callApi, publicErrorMessage } from './lib/api.js'
 import { stampNewOrder } from './data/orderFlow.js'
 import { getProduct } from './data/catalog.js'
 import { useLang } from './lib/i18n.js'
 import { useApi } from './lib/useApi.js'
+
+const CART_LANG_KEY = 'dido-cart-lang'
+const SETTINGS_KEY = 'dido-settings'
 
 function readLastOrder() {
   try {
     return JSON.parse(localStorage.getItem('dido-order') || sessionStorage.getItem('dido-order') || 'null')
   } catch {
     return null
+  }
+}
+
+function readCartLang() {
+  try {
+    const value = localStorage.getItem(CART_LANG_KEY)
+    return value === 'fr' || value === 'en' || value === 'ar' ? value : ''
+  } catch {
+    return ''
+  }
+}
+
+function writeCartLang(lang) {
+  localStorage.setItem(CART_LANG_KEY, lang)
+}
+
+function readStoredSettings() {
+  try {
+    const value = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null')
+    if (!value || typeof value !== 'object' || !value.settings) return null
+    return value
+  } catch {
+    return null
+  }
+}
+
+function snapshotProduct(product) {
+  if (!product?.id) return null
+  return {
+    id: product.id,
+    name: product.name,
+    blurb: product.blurb,
+    price: product.price,
+    flags: product.flags,
+    available: product.available,
+    category: product.category,
+    mainColorId: product.mainColorId,
+    packageCoeff: product.packageCoeff,
+    sizes: Array.isArray(product.sizes) ? product.sizes : [],
+    colors: Array.isArray(product.colors)
+      ? product.colors.map((color) => ({
+          id: color.id,
+          name: color.name,
+          hex: color.hex,
+          image: color.image,
+          focus: color.focus,
+        }))
+      : [],
   }
 }
 
@@ -118,6 +169,7 @@ function readCart() {
       size: line.size || 'M',
       colorId: line.colorId || '',
       qty: line.qty || 1,
+      product: snapshotProduct(line.product),
     }))
   } catch {
     return []
@@ -144,7 +196,7 @@ export default function App() {
   const { t, loc, lang } = useLang()
   const route = useHashRoute()
   const [cart, setCart] = useState(readCart)
-  const [cartProducts, setCartProducts] = useState([])
+  const [cartLang, setCartLang] = useState(readCartLang)
   const [cartOpen, setCartOpen] = useState(false)
   const [cartPulse, setCartPulse] = useState(0)
   const [toast, setToast] = useState('')
@@ -153,7 +205,10 @@ export default function App() {
   const lastShopPath = useRef('/')
   const [bootLeaving, setBootLeaving] = useState(false)
   const [booting, setBooting] = useState(true)
-  const [settingsMemory, setSettingsMemory] = useState(null)
+  const [settingsMemory, setSettingsMemory] = useState(() => {
+    const stored = readStoredSettings()
+    return stored?.lang && stored.settings ? stored : null
+  })
 
   const cartCount = useMemo(() => cart.reduce((sum, line) => sum + line.qty, 0), [cart])
 
@@ -182,54 +237,104 @@ export default function App() {
   const categoriesReq = useApi('shop.categories', { page: pageNumber }, [lang, pageNumber], pagePath === '/categories')
   const productReq = useApi('shop.product', { id: productId }, [lang, productId], Boolean(productId))
   const settingsInMemory = settingsMemory?.lang === lang
+  const settingsLangChanged = Boolean(settingsMemory?.lang && settingsMemory.lang !== lang)
   const settingsNeeded =
     !isAdmin &&
     !isHome &&
-    (cartOpen ||
-      pagePath === '/commande' ||
-      pagePath.startsWith('/aide/') ||
+    (pagePath.startsWith('/aide/') ||
       pagePath === '/boutique' ||
-      pagePath === '/categories')
+      pagePath === '/categories' ||
+      ((cartOpen || pagePath === '/commande') && settingsLangChanged))
   const settingsReq = useApi('shop.settings', {}, [lang], settingsNeeded && !settingsInMemory)
-  const cartIds = cart.map((line) => line.productId).join(',')
-  const cartReq = useApi(
-    'shop.cart',
-    { productIds: cart.map((line) => line.productId) },
-    [lang, cartIds],
-    !isAdmin && cart.length > 0 && (cartOpen || pagePath === '/commande'),
-  )
 
   useEffect(() => {
     const next = settingsFromHome(homeReq.payload) || settingsReq.payload?.settings
     if (!next) return
-    setSettingsMemory({ lang, settings: next })
+    const stored = { lang, settings: next }
+    setSettingsMemory(stored)
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(stored))
   }, [homeReq.payload, settingsReq.payload, lang])
 
-  const rememberedSettings = settingsInMemory ? settingsMemory.settings : null
+  const rememberedSettings = settingsMemory?.settings || null
   const settings = {
     homePrice: 800,
     deskPrice: 600,
     hours: '',
     shopOpen: true,
     ...(rememberedSettings || {}),
+    ...(settingsInMemory ? settingsMemory.settings : {}),
     ...(settingsReq.payload?.settings || {}),
     ...(productReq.payload ? { shopOpen: productReq.payload.shop_open !== false } : {}),
   }
 
-  const lookupProducts = cartReq.payload?.products || cartProducts
+  const pageProducts = useMemo(() => {
+    const listed = [
+      ...(homeReq.payload?.products?.products || []),
+      ...(productsReq.payload?.products || []),
+      ...(productReq.payload?.product ? [productReq.payload.product] : []),
+      ...(productReq.payload?.related || []),
+    ]
+    return listed
+  }, [homeReq.payload, productsReq.payload, productReq.payload])
 
   useEffect(() => {
-    if (cartReq.payload?.products) setCartProducts(cartReq.payload.products)
-  }, [cartReq.payload])
-
-  useEffect(() => {
-    if (!cartReq.payload?.products) return
-    const known = new Set(cartReq.payload.products.map((product) => product.id))
+    if (!pageProducts.length) return
+    const byId = new Map(pageProducts.map((product) => [product.id, snapshotProduct(product)]))
     setCart((current) => {
-      const next = current.filter((line) => known.has(line.productId))
-      return next.length === current.length ? current : next
+      let changed = false
+      const next = current.map((line) => {
+        if (line.product || !byId.get(line.productId)) return line
+        changed = true
+        return { ...line, product: byId.get(line.productId) }
+      })
+      return changed ? next : current
     })
-  }, [cartReq.payload])
+  }, [pageProducts])
+
+  const lookupProducts = useMemo(() => {
+    const products = []
+    const seen = new Set()
+    cart.forEach((line) => {
+      if (!line.product || seen.has(line.product.id)) return
+      seen.add(line.product.id)
+      products.push(line.product)
+    })
+    return products
+  }, [cart])
+
+  useEffect(() => {
+    if (isAdmin) return undefined
+    if (cart.length === 0) {
+      writeCartLang(lang)
+      setCartLang(lang)
+      return undefined
+    }
+    const previousLang = cartLang || readCartLang()
+    if (!previousLang) {
+      writeCartLang(lang)
+      setCartLang(lang)
+      return undefined
+    }
+    if (previousLang === lang) return undefined
+
+    let cancelled = false
+    const productIds = [...new Set(cart.map((line) => line.productId).filter(Boolean))]
+    callApi('shop.cart', { productIds, lang }).then((result) => {
+      if (cancelled || !result.ok) return
+      const products = Array.isArray(result.payload?.products) ? result.payload.products : []
+      const byId = new Map(products.map((product) => [product.id, snapshotProduct(product)]))
+      setCart((current) =>
+        current
+          .filter((line) => byId.has(line.productId))
+          .map((line) => ({ ...line, product: byId.get(line.productId) })),
+      )
+      writeCartLang(lang)
+      setCartLang(lang)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [lang, isAdmin, cart.length, cartLang])
 
   useEffect(() => {
     document.getElementById('boot-splash')?.remove()
@@ -299,12 +404,17 @@ export default function App() {
       return
     }
     const chosenColor = colorId || product.colors?.[0]?.id || ''
+    const snapshot = snapshotProduct(product)
+    writeCartLang(lang)
+    setCartLang(lang)
     setCart((current) => {
       const index = current.findIndex((line) => sameCombo(line, product.id, size, chosenColor))
       if (index === -1) {
-        return [...current, { lineId: makeLineId(), productId: product.id, size, colorId: chosenColor, qty }]
+        return [...current, { lineId: makeLineId(), productId: product.id, size, colorId: chosenColor, qty, product: snapshot }]
       }
-      return current.map((line, lineIndex) => (lineIndex === index ? { ...line, qty: line.qty + qty } : line))
+      return current.map((line, lineIndex) =>
+        lineIndex === index ? { ...line, qty: line.qty + qty, product: snapshot || line.product } : line,
+      )
     })
     setCartPulse((pulse) => pulse + 1)
     flash(t('toast.added', { name: loc(product.name) }))
@@ -357,7 +467,7 @@ export default function App() {
     }
     setCart((current) => [
       ...current,
-      { lineId: makeLineId(), productId: product.id, size: combo.size, colorId: combo.colorId, qty: 1 },
+      { lineId: makeLineId(), productId: product.id, size: combo.size, colorId: combo.colorId, qty: 1, product: snapshotProduct(product) },
     ])
     setCartPulse((pulse) => pulse + 1)
     flash(t('toast.dup', { name: loc(product.name) }))
@@ -365,11 +475,28 @@ export default function App() {
 
   async function placeOrder(order) {
     const result = await createShopOrder(order)
-    if (!result.ok || !result.payload?.order) {
+    const saved = result.payload || {}
+    const savedOrder = saved.order || {}
+    const id = saved.id || savedOrder.id
+    if (!result.ok || !id) {
       flash(result.message || t('checkout.errDetails'))
       return false
     }
-    const stamped = stampNewOrder(result.payload.order)
+    const confirmedItems = Array.isArray(saved.items) ? saved.items : savedOrder.items
+    const stamped = stampNewOrder({
+      ...order,
+      id,
+      status: saved.status || savedOrder.status || 'Nouvelle',
+      subtotal: saved.subtotal ?? savedOrder.subtotal ?? order.subtotal,
+      packages: saved.packages ?? savedOrder.packages ?? order.packages,
+      deliveryPrice: saved.deliveryPrice ?? savedOrder.deliveryPrice ?? order.deliveryPrice,
+      total: saved.total ?? savedOrder.total ?? order.total,
+      items: (order.items || []).map((item, index) => {
+        const confirmed = confirmedItems?.[index]
+        if (!confirmed || confirmed.price == null) return item
+        return { ...item, price: confirmed.price }
+      }),
+    })
     setLastOrder(stamped)
     sessionStorage.setItem('dido-order', JSON.stringify(stamped))
     localStorage.setItem('dido-order', JSON.stringify(stamped))
@@ -403,7 +530,7 @@ export default function App() {
         ? categoriesReq
         : pagePath.startsWith('/produit/')
           ? productReq
-          : pagePath.startsWith('/aide/') || pagePath === '/commande'
+          : pagePath.startsWith('/aide/')
             ? settingsInMemory
               ? { loading: false, error: '' }
               : settingsReq
@@ -475,8 +602,9 @@ export default function App() {
       <Product
         key={pagePath.split('/')[2]}
         productId={pagePath.split('/')[2]}
-        product={productReq.payload?.product || null}
-        related={productReq.payload?.related || []}
+        product={productReq.payload?.product?.id === pagePath.split('/')[2] ? productReq.payload.product : null}
+        related={productReq.payload?.product?.id === pagePath.split('/')[2] ? productReq.payload?.related || [] : []}
+        loading={productReq.loading}
         shopOpen={settings.shopOpen !== false}
         onAddToCart={handleAddToCart}
         onOpenCart={() => setCartOpen(true)}

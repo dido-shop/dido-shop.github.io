@@ -29,18 +29,9 @@ function bearerFor(action, token, anonKey) {
   return token || anonKey
 }
 
-export async function callApi(action, body = {}, token = readStaffToken()) {
-  const baseUrl = import.meta.env.VITE_SUPABASE_URL
-  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
-  if (!baseUrl || !anonKey) {
-    return {
-      ok: false,
-      code: 5000,
-      message: 'Backend is not configured',
-      payload: {},
-    }
-  }
+const inflight = new Map()
 
+async function sendApi(baseUrl, anonKey, token, action, body) {
   const headers = {
     'Content-Type': 'application/json',
     apikey: anonKey,
@@ -52,7 +43,7 @@ export async function callApi(action, body = {}, token = readStaffToken()) {
     response = await fetch(`${baseUrl.replace(/\/$/, '')}/functions/v1/api`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ ...body, action, lang: body.lang || readLang() }),
+      body: JSON.stringify(body),
     })
   } catch {
     return { ok: false, code: 5000, message: 'Network error', payload: {} }
@@ -66,4 +57,32 @@ export async function callApi(action, body = {}, token = readStaffToken()) {
   }
 
   return readEnvelope(json)
+}
+
+export async function callApi(action, body = {}, token = readStaffToken()) {
+  const baseUrl = import.meta.env.VITE_SUPABASE_URL
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
+  if (!baseUrl || !anonKey) {
+    return {
+      ok: false,
+      code: 5000,
+      message: 'Backend is not configured',
+      payload: {},
+    }
+  }
+
+  const payload = { ...body, action, lang: body.lang || readLang() }
+  const key = JSON.stringify({
+    action,
+    payload,
+    auth: bearerFor(action, token, anonKey),
+  })
+  const pending = inflight.get(key)
+  if (pending) return pending
+
+  const request = sendApi(baseUrl, anonKey, token, action, payload).finally(() => {
+    if (inflight.get(key) === request) inflight.delete(key)
+  })
+  inflight.set(key, request)
+  return request
 }

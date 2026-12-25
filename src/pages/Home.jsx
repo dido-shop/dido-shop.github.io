@@ -26,7 +26,7 @@ export default function Home({
   const listedCategories = Number.isFinite(categoryCount) ? categories : shopCategories(categories, products)
   const visibleCategories = listedCategories.slice(0, 4)
   const availableProducts = filterProducts(products)
-  const featured = Number.isFinite(availableCount) ? products.slice(0, 8) : availableProducts.slice(0, 8)
+  const featured = Number.isFinite(availableCount) ? products.slice(0, 4) : availableProducts.slice(0, 4)
   const totalAvailable = Number.isFinite(availableCount) ? availableCount : availableProducts.length
   const totalCategories = Number.isFinite(categoryCount) ? categoryCount : listedCategories.length
 
@@ -134,7 +134,7 @@ export default function Home({
               />
             ))}
           </div>
-          {totalAvailable > 8 && (
+          {totalAvailable > 4 && (
             <div className="section-more">
               <a className="btn btn-dark" href="#/boutique">
                 {t('home.allProducts')}

@@ -246,7 +246,8 @@ export function smallImageSrc(url) {
   }
   if (value.includes('ik.imagekit.io')) {
     const bare = value.split('?')[0]
-    return `${bare}?tr=w-240,q-40`
+    if (/-s[_-]/.test(bare) || bare.includes('-s.')) return bare
+    return `${bare}?tr=w-480,q-78`
   }
   return value
 }
@@ -258,6 +259,7 @@ export function shopImageSrc(url, width) {
   if (!source.includes('ik.imagekit.io') || !width) return source
   if (source.includes('tr=')) return source
   const bare = source.split('?')[0]
+  if (list) return bare
   return `${bare}?tr=w-${width}`
 }
 
