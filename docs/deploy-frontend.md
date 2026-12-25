@@ -4,7 +4,7 @@ The shop UI is a Vite React static site. GitHub Pages hosts the files in `dist/`
 
 Vite `base` is already `'./'` in `vite.config.js`. Hash routes (`#/…`) keep deep links working on Pages without a server rewrite.
 
-This folder is **not a git repository yet**. Create the repo, push, then turn on Pages.
+The frontend is published from `dido-shop/dido-shop.github.io`. That repository name makes GitHub Pages serve the shop at `https://dido-shop.github.io/`.
 
 ## What is public
 
@@ -82,8 +82,8 @@ The workflow checks out the repo, runs `npm ci && npm run build`, uploads `dist`
 
 After the deploy job succeeds, the site is at:
 
-- Project site: `https://YOUR_GITHUB_USER.github.io/YOUR_REPO/`
-- User or organization site (repository named `YOUR_GITHUB_USER.github.io`): `https://YOUR_GITHUB_USER.github.io/`
+- User site: `https://dido-shop.github.io/`
+- The repository must stay named `dido-shop.github.io`. Any other name is published under `https://dido-shop.github.io/<repo>/`.
 
 The first load can take a minute after the workflow turns green.
 
