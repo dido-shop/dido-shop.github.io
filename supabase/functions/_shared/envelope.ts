@@ -23,10 +23,26 @@ export function fail(code, message, status = 400, extra = {}) {
   )
 }
 
-export function listPayload(key, items, itemCount = items.length) {
+export function listPayload(key: string, items: unknown[], itemCount = items.length) {
   return {
     [key]: items,
     Item_count: itemCount,
+  }
+}
+
+export function pagePayload(
+  key: string,
+  items: unknown[],
+  itemCount: number,
+  page: number,
+  pageSize: number,
+) {
+  return {
+    [key]: items,
+    Item_count: itemCount,
+    page,
+    page_size: pageSize,
+    page_count: Math.max(1, Math.ceil(itemCount / pageSize)),
   }
 }
 

@@ -1,9 +1,12 @@
-import { CODES, fail, listPayload, ok } from './envelope.ts'
+import { CODES, fail, ok, pagePayload } from './envelope.ts'
+import { asI18n, localize, pageRange, readLang, readPage, type I18n, type Lang } from './lang.ts'
 import locations from './locations.json' with { type: 'json' }
 
 type Json = Record<string, unknown>
-type I18n = { fr: string; en: string; ar: string }
 type Coeff = { num: number; den: number }
+
+const SHOP_PRODUCT_PAGE = 12
+const SHOP_CATEGORY_PAGE = 12
 
 type SupabaseAdmin = {
   from: (table: string) => any
@@ -112,18 +115,25 @@ const COMMUNES = (locations as { communes: Commune[] }).communes
 
 export async function handleShop(action: string, body: Json, supabaseAdmin: SupabaseAdmin) {
   const payload = body && typeof body === 'object' ? body : {}
+  const lang = readLang(payload.lang)
   try {
     switch (action) {
       case 'shop.home':
-        return await shopHome(supabaseAdmin)
-      case 'shop.catalog':
-        return await shopCatalog(payload, supabaseAdmin)
+        return await shopHome(supabaseAdmin, lang)
+      case 'shop.products':
+        return await shopProducts(payload, supabaseAdmin, lang)
+      case 'shop.categories':
+        return await shopCategories(payload, supabaseAdmin, lang)
       case 'shop.product':
-        return await shopProduct(payload, supabaseAdmin)
+        return await shopProduct(payload, supabaseAdmin, lang)
+      case 'shop.cart':
+        return await shopCart(payload, supabaseAdmin, lang)
       case 'shop.settings':
-        return await shopSettings(supabaseAdmin)
+        return await shopSettings(supabaseAdmin, lang)
       case 'shop.order.create':
-        return await shopOrderCreate(payload, supabaseAdmin)
+        return await shopOrderCreate(payload, supabaseAdmin, lang)
+      case 'shop.order.receipt':
+        return await shopOrderReceipt(payload, supabaseAdmin, lang)
       default:
         return fail(CODES.notFound, 'Unknown action', 404)
     }
@@ -132,7 +142,7 @@ export async function handleShop(action: string, body: Json, supabaseAdmin: Supa
   }
 }
 
-async function shopHome(supabaseAdmin: SupabaseAdmin) {
+async function shopHome(supabaseAdmin: SupabaseAdmin, lang: Lang) {
   const [settings, categories, availableMeta] = await Promise.all([
     loadSettings(supabaseAdmin),
     loadCategories(supabaseAdmin),
@@ -148,56 +158,95 @@ async function shopHome(supabaseAdmin: SupabaseAdmin) {
 
   return ok({
     hero_section: {
-      kicker: settings.heroKicker,
-      title: settings.heroTitle,
-      season: settings.heroSeason,
-      text: settings.heroText,
+      kicker: localize(settings.heroKicker, lang),
+      title: localize(settings.heroTitle, lang),
+      season: localize(settings.heroSeason, lang),
+      text: localize(settings.heroText, lang),
     },
-    products: listPayload('products', featured, availableMeta.length),
-    categories: listPayload('categories', listedCategories, listedCategories.length),
+    products: {
+      products: featured.map((product) => slimProduct(product, lang)),
+      Item_count: availableMeta.length,
+    },
+    categories: {
+      categories: listedCategories.slice(0, 4).map((category) => slimCategory(category, lang)),
+      Item_count: listedCategories.length,
+    },
     delivery_prices: {
       home: settings.homePrice,
       desk: settings.deskPrice,
     },
     shop_open: settings.shopOpen,
-    hours: settings.hours,
+    hours: localize(settings.hours, lang),
   })
 }
 
-async function shopCatalog(body: Json, supabaseAdmin: SupabaseAdmin) {
+async function shopProducts(body: Json, supabaseAdmin: SupabaseAdmin, lang: Lang) {
   const category = typeof body.category === 'string' ? body.category.trim() : ''
-  const [categories, availableMeta, settings, products] = await Promise.all([
+  const page = readPage(body.page)
+  const [{ products, count }, categories, availableMeta] = await Promise.all([
+    loadAvailableProducts(supabaseAdmin, category, page, SHOP_PRODUCT_PAGE),
     loadCategories(supabaseAdmin),
     loadAvailableMeta(supabaseAdmin),
-    loadSettings(supabaseAdmin),
-    loadAvailableProducts(supabaseAdmin, category),
   ])
-  if (!settings) return fail(CODES.server, 'Settings not found', 500)
-  const listedCategories = shopCategoriesFromMeta(categories, availableMeta)
-
+  const listed = shopCategoriesFromMeta(categories, availableMeta)
   return ok({
-    ...listPayload('products', products, products.length),
-    categories: listPayload('categories', listedCategories, listedCategories.length),
-    settings,
+    ...pagePayload('products', products.map((product) => slimProduct(product, lang)), count, page, SHOP_PRODUCT_PAGE),
+    categories: listed.map((item) => ({ id: item.id, name: localize(item.name, lang) })),
   })
 }
 
-async function shopProduct(body: Json, supabaseAdmin: SupabaseAdmin) {
+async function shopCategories(body: Json, supabaseAdmin: SupabaseAdmin, lang: Lang) {
+  const page = readPage(body.page)
+  const [categories, availableMeta] = await Promise.all([
+    loadCategories(supabaseAdmin),
+    loadAvailableMeta(supabaseAdmin),
+  ])
+  const listed = shopCategoriesFromMeta(categories, availableMeta)
+  const start = (page - 1) * SHOP_CATEGORY_PAGE
+  const rows = listed.slice(start, start + SHOP_CATEGORY_PAGE).map((category) => slimCategory(category, lang))
+  return ok(pagePayload('categories', rows, listed.length, page, SHOP_CATEGORY_PAGE))
+}
+
+async function shopProduct(body: Json, supabaseAdmin: SupabaseAdmin, lang: Lang) {
   const id = typeof body.id === 'string' ? body.id.trim() : ''
   if (!id) return fail(CODES.validation, 'Missing product id')
 
-  const product = await loadProduct(supabaseAdmin, id)
+  const [product, settings] = await Promise.all([loadProduct(supabaseAdmin, id), loadSettings(supabaseAdmin)])
   if (!product) return fail(CODES.notFound, 'Product not found', 404)
-  return ok({ product })
+  if (!settings) return fail(CODES.server, 'Settings not found', 500)
+
+  const related = await loadRelatedProducts(supabaseAdmin, product)
+  return ok({
+    product: detailProduct(product, lang),
+    related: related.map((item) => slimProduct(item, lang)),
+    shop_open: settings.shopOpen,
+  })
 }
 
-async function shopSettings(supabaseAdmin: SupabaseAdmin) {
+async function shopCart(body: Json, supabaseAdmin: SupabaseAdmin, lang: Lang) {
+  const ids = Array.isArray(body.productIds)
+    ? [...new Set(body.productIds.map((id) => String(id || '').trim()).filter(Boolean))]
+    : []
+  const products = await loadProductsByIds(supabaseAdmin, ids)
+  return ok({
+    products: products.map((product) => slimProduct(product, lang)),
+  })
+}
+
+async function shopSettings(supabaseAdmin: SupabaseAdmin, lang: Lang) {
   const settings = await loadSettings(supabaseAdmin)
   if (!settings) return fail(CODES.server, 'Settings not found', 500)
-  return ok({ settings })
+  return ok({
+    settings: {
+      homePrice: settings.homePrice,
+      deskPrice: settings.deskPrice,
+      hours: localize(settings.hours, lang),
+      shopOpen: settings.shopOpen,
+    },
+  })
 }
 
-async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin) {
+async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin, lang: Lang) {
   const settings = await loadSettings(supabaseAdmin)
   if (!settings) return fail(CODES.server, 'Settings not found', 500)
   if (!settings.shopOpen) return fail(CODES.validation, 'Shop is closed')
@@ -304,44 +353,85 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin) {
   const historyId = `evt-created-${orderId}`
 
   return ok({
-    order: {
-      id: orderId,
-      customer,
-      phone,
-      wilayaCode: wilaya.code,
-      wilaya: cleanName(wilaya.fr),
-      commune: cleanName(commune.fr),
-      delivery,
-      note,
-      items: lines.map((line) => ({
-        productId: line.product.id,
-        colorId: line.colorId,
-        name: line.product.name,
-        size: line.size,
-        color: line.color,
-        qty: line.qty,
-        price: line.price,
-      })),
-      subtotal,
-      packages,
-      deliveryPrice,
-      total,
-      status: 'Nouvelle',
-      date: dateIso,
-      dateIso,
-      staffNotes: [],
-      history: [
-        {
-          id: historyId,
-          at: historyAt,
-          actorId: 'shop',
-          actorName: 'Boutique',
-          actorRole: 'shop',
-          action: 'created',
-        },
-      ],
-    },
+    order: confirmationOrder(
+      {
+        id: orderId,
+        customer,
+        phone,
+        wilayaCode: wilaya.code,
+        wilaya: localize(wilaya, lang),
+        commune: localize(commune, lang),
+        delivery,
+        note,
+        items: lines.map((line) => ({
+          productId: line.product.id,
+          colorId: line.colorId,
+          name: localize(line.product.name, lang),
+          size: line.size,
+          color: localize(line.color, lang),
+          qty: line.qty,
+          price: line.price,
+        })),
+        subtotal,
+        packages,
+        deliveryPrice,
+        total,
+        status: 'Nouvelle',
+        date: dateIso,
+      },
+    ),
   })
+}
+
+async function shopOrderReceipt(body: Json, supabaseAdmin: SupabaseAdmin, lang: Lang) {
+  const id = String(body.id ?? '').trim()
+  const phone = normalizeDzPhone(body.phone)
+  if (!id || !isDzPhone(phone)) return fail(CODES.validation, 'Order id and phone are required')
+
+  const { data, error } = await supabaseAdmin.from('orders').select('*').eq('id', id).maybeSingle()
+  if (error) throw new Error(error.message || 'Could not load order')
+  if (!data || normalizeDzPhone(data.phone) !== phone) return fail(CODES.notFound, 'Order not found', 404)
+
+  const { data: items, error: itemError } = await supabaseAdmin
+    .from('order_items')
+    .select('*')
+    .eq('order_id', id)
+    .order('sort_order', { ascending: true })
+  if (itemError) throw new Error(itemError.message || 'Could not load order items')
+
+  const wilaya = resolveWilaya(data.wilaya_code || data.wilaya)
+  const commune = resolveCommune(String(data.wilaya_code || ''), String(data.commune || ''))
+  return ok({
+    order: confirmationOrder({
+      id: data.id,
+      customer: data.customer,
+      phone: data.phone,
+      wilayaCode: data.wilaya_code || '',
+      wilaya: wilaya ? localize(wilaya, lang) : data.wilaya,
+      commune: commune ? localize(commune, lang) : data.commune,
+      delivery: data.delivery,
+      note: data.note || '',
+      items: ((items || []) as Array<Record<string, unknown>>).map((item) => ({
+        productId: String(item.product_id || ''),
+        colorId: String(item.color_id || ''),
+        name: localize(item.name, lang),
+        size: String(item.size || ''),
+        color: localize(item.color, lang),
+        qty: Number(item.qty || 0),
+        price: Number(item.price || 0),
+      })),
+      subtotal: Number(data.subtotal || 0),
+      packages: Number(data.packages || 1),
+      deliveryPrice: Number(data.delivery_price || 0),
+      total: Number(data.total || 0),
+      status: data.status,
+      date: data.created_at ? dateIsoFrom(new Date(data.created_at)) : '',
+    }),
+  })
+}
+
+function confirmationOrder(order: Record<string, unknown>) {
+  return order
 }
 
 async function loadSettings(supabaseAdmin: SupabaseAdmin): Promise<ShopSettings | null> {
@@ -382,18 +472,54 @@ async function loadAvailableMeta(supabaseAdmin: SupabaseAdmin): Promise<Availabl
   }))
 }
 
-async function loadAvailableProducts(supabaseAdmin: SupabaseAdmin, categoryId: string): Promise<ShopProduct[]> {
+async function loadAvailableProducts(
+  supabaseAdmin: SupabaseAdmin,
+  categoryId: string,
+  page: number,
+  pageSize: number,
+): Promise<{ products: ShopProduct[]; count: number }> {
+  const { from, to } = pageRange(page, pageSize)
   let query = supabaseAdmin
     .from('products')
-    .select('*')
+    .select('*', { count: 'exact' })
     .eq('available', true)
     .order('sort_order', { ascending: true })
     .order('id', { ascending: true })
+    .range(from, to)
   if (categoryId && categoryId !== 'tous') {
     if (categoryId === 'nouveautes') query = query.contains('flags', ['Nouveauté'])
     else query = query.eq('category_id', categoryId)
   }
-  const { data, error } = await query
+  const { data, error, count } = await query
+  if (error) {
+    if (String(error.message || '').toLowerCase().includes('range')) {
+      let countQuery = supabaseAdmin.from('products').select('id', { count: 'exact', head: true }).eq('available', true)
+      if (categoryId && categoryId !== 'tous') {
+        if (categoryId === 'nouveautes') countQuery = countQuery.contains('flags', ['Nouveauté'])
+        else countQuery = countQuery.eq('category_id', categoryId)
+      }
+      const counted = await countQuery
+      if (counted.error) throw new Error(counted.error.message || 'Could not load products')
+      return { products: [], count: Number(counted.count || 0) }
+    }
+    throw new Error(error.message || 'Could not load products')
+  }
+  return {
+    products: await attachColors(supabaseAdmin, (data || []) as ProductRow[]),
+    count: Number(count || 0),
+  }
+}
+
+async function loadRelatedProducts(supabaseAdmin: SupabaseAdmin, product: ShopProduct): Promise<ShopProduct[]> {
+  const { data, error } = await supabaseAdmin
+    .from('products')
+    .select('*')
+    .eq('available', true)
+    .eq('category_id', product.category)
+    .neq('id', product.id)
+    .order('sort_order', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(4)
   if (error) throw new Error(error.message || 'Could not load products')
   return attachColors(supabaseAdmin, (data || []) as ProductRow[])
 }
@@ -491,6 +617,47 @@ function mapProduct(row: ProductRow, colors: ColorRow[]): ShopProduct {
   }
 }
 
+function slimCategory(category: ShopCategory, lang: Lang) {
+  return {
+    id: category.id,
+    name: localize(category.name, lang),
+    detail: localize(category.detail, lang),
+    image: category.image,
+  }
+}
+
+function slimProduct(product: ShopProduct, lang: Lang) {
+  return {
+    id: product.id,
+    name: localize(product.name, lang),
+    blurb: localize(product.blurb, lang),
+    price: product.price,
+    flags: product.flags,
+    available: product.available,
+    category: product.category,
+    mainColorId: product.mainColorId,
+    packageCoeff: product.packageCoeff,
+    sizes: product.sizes,
+    colors: product.colors.map((color) => ({
+      id: color.id,
+      name: localize(color.name, lang),
+      hex: color.hex,
+      image: color.image,
+      focus: color.focus,
+    })),
+  }
+}
+
+function detailProduct(product: ShopProduct, lang: Lang) {
+  return {
+    ...slimProduct(product, lang),
+    description: localize(product.description, lang),
+    material: localize(product.material, lang),
+    cut: localize(product.cut, lang),
+    care: localize(product.care, lang),
+  }
+}
+
 function shopCategoriesFromMeta(categories: ShopCategory[], products: AvailableMeta[]) {
   return categories.filter((category) => {
     if (category.id === 'nouveautes') {
@@ -515,21 +682,6 @@ function normalizeCoeff(coeff: { num?: unknown; den?: unknown } | null | undefin
   const den = Number(coeff?.den)
   if (num > 0 && den > 0) return { num, den }
   return { num: 1, den: 1 }
-}
-
-function asI18n(value: unknown): I18n {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const record = value as Record<string, unknown>
-    const fr = String(record.fr ?? '').trim()
-    const en = String(record.en ?? fr).trim()
-    const ar = String(record.ar ?? fr).trim()
-    return { fr, en: en || fr, ar: ar || fr }
-  }
-  if (typeof value === 'string' && value.trim()) {
-    const text = value.trim()
-    return { fr: text, en: text, ar: text }
-  }
-  return emptyI18n()
 }
 
 function emptyI18n(): I18n {

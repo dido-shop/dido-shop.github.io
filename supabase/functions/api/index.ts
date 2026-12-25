@@ -7,10 +7,13 @@ import { handleShop } from '../_shared/shop.ts'
 
 const SHOP_ACTIONS = new Set([
   'shop.home',
-  'shop.catalog',
+  'shop.products',
+  'shop.categories',
   'shop.product',
+  'shop.cart',
   'shop.settings',
   'shop.order.create',
+  'shop.order.receipt',
 ])
 
 Deno.serve(async (req) => {

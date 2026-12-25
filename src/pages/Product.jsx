@@ -6,7 +6,8 @@ import { useLang } from '../lib/i18n.js'
 
 export default function Product({
   productId,
-  products,
+  product,
+  related = [],
   cart,
   shopOpen = true,
   onAddToCart,
@@ -15,7 +16,6 @@ export default function Product({
   onRemoveProduct,
 }) {
   const { t, loc, lang } = useLang()
-  const product = getProduct(products, productId)
   const [size, setSize] = useState('')
   const [colorId, setColorId] = useState(product?.mainColorId || product?.colors?.[0]?.id || '')
   const [qty, setQty] = useState(1)
@@ -60,10 +60,6 @@ export default function Product({
     window.clearTimeout(handleAdd.timer)
     handleAdd.timer = window.setTimeout(() => setAdded(false), 1800)
   }
-
-  const related = filterProducts(products)
-    .filter((item) => item.category === product.category && item.id !== product.id)
-    .slice(0, 4)
 
   return (
     <main className="page product-page">

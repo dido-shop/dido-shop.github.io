@@ -1,12 +1,31 @@
+import { useEffect, useState } from 'react'
 import { deliveryKey, formatPrice } from '../data/catalog.js'
-import { orderCommuneLabel, orderWilayaLabel } from '../data/locations.js'
+import { callApi } from '../lib/api.js'
 import { useLang } from '../lib/i18n.js'
 import { isolateLtr } from '../components/PhoneText.jsx'
 
 export default function OrderResult({ order }) {
   const { t, loc, lang } = useLang()
+  const [current, setCurrent] = useState(order)
 
-  if (!order) {
+  useEffect(() => {
+    setCurrent(order)
+  }, [order])
+
+  useEffect(() => {
+    if (!order?.id || !order?.phone) return undefined
+    let cancelled = false
+    callApi('shop.order.receipt', { id: order.id, phone: order.phone }).then((result) => {
+      if (!cancelled && result.ok && result.payload?.order) setCurrent(result.payload.order)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [lang, order?.id, order?.phone])
+
+  const view = current || order
+
+  if (!view) {
     return (
       <main className="page result-page">
         <section className="result-empty">
@@ -28,8 +47,8 @@ export default function OrderResult({ order }) {
       <section className="result-hero">
         <div className="wrap result-hero-inner">
           <p className="eyebrow">{t('result.received')}</p>
-          <h1>{t('result.thanks', { name: order.customer })}</h1>
-          <p>{t('result.noted', { id: order.id, phone: isolateLtr(order.phone) })}</p>
+          <h1>{t('result.thanks', { name: view.customer })}</h1>
+          <p>{t('result.noted', { id: view.id, phone: isolateLtr(view.phone) })}</p>
         </div>
       </section>
 
@@ -42,7 +61,7 @@ export default function OrderResult({ order }) {
             </div>
             <div>
               <span>{t('result.delivery')}</span>
-              <strong>{t(`delivery.${deliveryKey(order.delivery)}`)}</strong>
+              <strong>{t(`delivery.${deliveryKey(view.delivery)}`)}</strong>
             </div>
             <div>
               <span>{t('result.commune')}</span>
@@ -55,7 +74,7 @@ export default function OrderResult({ order }) {
           </div>
 
           <div className="result-summary">
-            {order.items.map((item) => (
+            {view.items.map((item) => (
               <div className="summary-row" key={`${loc(item.name)}-${item.size}-${loc(item.color)}`}>
                 <span>
                   {loc(item.name)}
@@ -64,19 +83,19 @@ export default function OrderResult({ order }) {
                 <strong>{formatPrice(item.price * item.qty, lang)}</strong>
               </div>
             ))}
-            {order.packages ? (
+            {view.packages ? (
               <div className="summary-row">
                 <span>{t('result.packages')}</span>
-                <strong>{order.packages}</strong>
+                <strong>{view.packages}</strong>
               </div>
             ) : null}
             <div className="summary-row">
               <span>{t('result.delivery')}</span>
-              <strong>{formatPrice(order.deliveryPrice, lang)}</strong>
+              <strong>{formatPrice(view.deliveryPrice, lang)}</strong>
             </div>
             <div className="summary-row total">
               <span>{t('result.total')}</span>
-              <strong>{formatPrice(order.total, lang)}</strong>
+              <strong>{formatPrice(view.total, lang)}</strong>
             </div>
           </div>
 

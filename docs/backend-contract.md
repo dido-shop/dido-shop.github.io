@@ -44,105 +44,122 @@ Codes:
 - `4090` conflict
 - `5000` server error
 
-List payloads always look like:
+## Language
+
+Every request body includes `lang`: `fr`, `en`, or `ar`. Missing or invalid `lang` is treated as `fr`.
+
+Shop reads and admin list/detail reads return plain strings in that language. The server uses the selected language, then French when that text is empty.
+
+Admin create and edit screens are the exception. `admin.product.get`, `admin.category.get`, and `admin.settings.get` return all three languages because those forms edit them. Saves send all three languages.
+
+Database rows stay multilingual. Order line names stay stored as snapshots. Reads localize them.
+
+The API returns only the fields the current screen uses. Delivery prices, shop-open, and hours may travel with the screen that needs them.
+
+## Lists
+
+Every list request sends `page`, starting at 1. The server owns the page size.
 
 ```json
 {
   "products": [],
-  "Item_count": 10
+  "Item_count": 10,
+  "page": 1,
+  "page_size": 12,
+  "page_count": 1
 }
 ```
 
 Use the collection key that matches the resource: `products`, `categories`, `orders`, `staff`, `notes`.
 
+An empty page past the end returns an empty list and the real `Item_count`. The client then moves to the last valid page.
+
+Filters and search are request fields. The browser does not download a full list and filter it.
+
+Page sizes:
+
+- Shop products: 12
+- Shop categories: 12
+- Admin orders: 6
+- Admin products: 12
+- Admin notes: 10
+- Admin categories: 12
+- Admin confirmers: 10
+
+Homepage previews stay capped, not paged: 8 products and 4 categories, plus `Item_count`.
+
 ## Homepage
 
-`POST /functions/v1/api` with `{ "action": "shop.home" }`
+`POST /functions/v1/api` with `{ "action": "shop.home", "lang": "fr" }`
 
-One request, one response:
+One request, one response. Hero text, hours, category names, and product text are strings in the requested language.
 
-```json
-{
-  "code": 2000,
-  "status": "success",
-  "payload": {
-    "hero_section": {
-      "kicker": { "fr": "", "en": "", "ar": "" },
-      "title": { "fr": "", "en": "", "ar": "" },
-      "season": { "fr": "", "en": "", "ar": "" },
-      "text": { "fr": "", "en": "", "ar": "" }
-    },
-    "products": {
-      "products": [],
-      "Item_count": 12
-    },
-    "categories": {
-      "categories": [],
-      "Item_count": 5
-    },
-    "delivery_prices": {
-      "home": 800,
-      "desk": 600
-    },
-    "shop_open": true,
-    "hours": { "fr": "", "en": "", "ar": "" }
-  }
-}
-```
-
-Rules:
-
-- `products.products` contains at most 8 available featured products.
-- `products.Item_count` is the **total available product count**, used for the show-more button (`Item_count > 8`).
-- `categories.categories` contains shop categories that currently have at least one available product, in catalog order.
+- `products.products` contains at most 8 available featured slim products.
+- `products.Item_count` is the total available product count, used for the show-more button (`Item_count > 8`).
+- `categories.categories` contains at most 4 shop categories that currently have at least one available product.
 - `categories.Item_count` is the total listed shop-category count, used for the all-categories button (`Item_count > 4`).
 - Default delivery prices in DB: home `800`, desk `600`.
 
+A slim shop product contains `id`, `name`, `blurb`, `price`, `flags`, `available`, `category`, `mainColorId`, `packageCoeff`, `sizes`, and `colors` (`id`, `name`, `hex`, `image`, `focus`).
+
 ## Actions
 
-Request body: `{ "action": "<name>", ...fields }`
+Request body: `{ "action": "<name>", "lang": "fr", ...fields }`
 
 Auth header for staff actions: `Authorization: Bearer <session_token>`
 
 ### Shop
 
 - `shop.home`
-- `shop.catalog` optional `category`
-- `shop.product` requires `id`
-- `shop.settings`
-- `shop.order.create` writes the order, its items, and the created-history row in one database transaction.
+- `shop.products` `{ page, category? }`
+- `shop.categories` `{ page }`
+- `shop.product` `{ id }` returns the full product, `shop_open`, and up to 4 related slim products
+- `shop.cart` `{ productIds }` returns cart line fields for those products
+- `shop.settings` returns delivery prices, hours, and shop-open
+- `shop.order.create` writes the order, its items, and the created-history row in one database transaction. The confirmation is returned in the requested language.
+- `shop.order.receipt` `{ id, phone }` returns that confirmation again in the requested language
+
+A shared product link uses `shop.product` only.
 
 ### Staff
 
 - `staff.login` `{ username, password }`
 - `staff.logout`
 - `staff.session`
-- `admin.dashboard` admin only
-- `admin.orders.list` returns order summaries with items and notes. Full history is loaded by `admin.order.get`.
+- `admin.dashboard` admin only. Counts, chart series, 6 latest slim order rows, and unavailable product rows.
+- `admin.orders.list` `{ page, query?, status?, dateRange?, wilaya?, delivery? }`
 - `admin.order.get` `{ id }`
 - `admin.order.status` `{ id, status }`
 - `admin.order.items` `{ id, items }` admin and confirmer
 - `admin.order.delete` `{ id }` admin only
-- `admin.notes.list`
+- `admin.notes.list` `{ page, query?, author?, handled? }`. Payload also includes `authors` (`id`, `name`) for the notes filter.
 - `admin.note.create` `{ orderId, text }`
 - `admin.note.handled` `{ orderId, noteId, handled }`
 - `admin.note.delete` `{ orderId, noteId }` admin only
-- `admin.products.list` admin and confirmer
+- `admin.products.list` `{ page, query?, availability?, category? }` admin and confirmer
+- `admin.product.get` `{ id }` admin only, all three languages
+- `admin.products.search` `{ query }` up to 8 slim matches, admin and confirmer
 - `admin.product.save` admin only. After the new colors are stored, unused ImageKit files from replaced or removed colors are deleted.
 - `admin.product.delete` `{ id }` admin only. After the product is deleted, its unused ImageKit files are deleted.
-- `admin.categories.list` admin only
+- `admin.categories.list` `{ page, query? }` admin only
+- `admin.category.get` `{ id }` admin only, all three languages
+- `admin.categories.options` admin only, `id` and localized `name`
 - `admin.category.save` admin only
 - `admin.category.delete` `{ id }` admin only
-- `admin.settings.get` admin only
+- `admin.settings.get` admin only, all three languages
 - `admin.settings.save` admin only
-- `admin.staff.list` admin only
+- `admin.staff.list` `{ page, query?, status? }` admin only
 - `admin.staff.save` admin only
 - `imagekit.auth` admin only
 - `imagekit.discard` `{ urls }` admin only. Deletes those ImageKit files only when no product color still uses them.
 - `imagekit.cleanup` admin only. Deletes unreferenced ImageKit files whose names start with `dido-`.
 - `admin.usage` admin only. Payload includes database size and, when ImageKit answers, current-month bandwidth plus media-library storage.
 
-Confirmers may list/get orders, change allowed statuses, edit order products, and add or mark notes. Only the admin may delete a note. Product list is read-only for confirmers so they can edit order lines.
+Order list rows contain `id`, `customer`, `phone`, localized `wilaya`, `total`, and `status`.
+
+Admin product list rows contain `id`, `name`, `price`, `available`, `image`, and `focus`.
+
+Confirmers may list/get orders, change allowed statuses, edit order products, and add or mark notes. Only the admin may delete a note. Product search is available to confirmers so they can edit order lines.
 
 Status flow for confirmers:
 
@@ -153,9 +170,11 @@ Status flow for confirmers:
 
 Admin keeps full status control.
 
+Date filters use `Africa/Algiers`.
+
 ## Schema
 
-Use `docs/schema.sql` as the only schema. JSON i18n fields stay `{ fr, en, ar }`.
+Use `docs/schema.sql` as the only schema. JSON i18n fields stay `{ fr, en, ar }` in the database.
 
 Tables:
 
@@ -174,10 +193,9 @@ Public RLS: anon can read available catalog and settings. Writes go through the 
 
 ## Frontend mapping
 
-Keep the current UI field names after unwrapping:
+UI chrome stays in the local translation tables. API text arrives already localized, except admin edit forms.
 
-- settings: `homePrice`, `deskPrice`, `hours`, `heroKicker`, `heroTitle`, `heroSeason`, `heroText`, `shopOpen`
-- product/category/order objects stay compatible with the current React pages
+Page, category, and admin filters live in the hash query. `?lang=` is the language source of truth. Changing language refetches the current screen.
 
 ## Secrets
 

@@ -14,11 +14,12 @@ import OrderResult from './pages/OrderResult.jsx'
 import Help from './pages/Help.jsx'
 import AdminApp from './admin/AdminApp.jsx'
 import { useHashRoute } from './lib/route.js'
-import { createShopOrder, loadShopCatalog, refreshStore, useStore } from './data/store.js'
+import { createShopOrder } from './data/store.js'
 import { publicErrorMessage } from './lib/api.js'
 import { stampNewOrder } from './data/orderFlow.js'
 import { getProduct } from './data/catalog.js'
 import { useLang } from './lib/i18n.js'
+import { useApi } from './lib/useApi.js'
 
 function readLastOrder() {
   try {
@@ -128,10 +129,8 @@ function nextFreeCombo(product, cart, skipLineId) {
 export default function App() {
   const { t, loc, lang } = useLang()
   const route = useHashRoute()
-  const store = useStore(route.path.startsWith('/admin') ? 'idle' : 'shop')
   const [cart, setCart] = useState(readCart)
-  const [catalogProducts, setCatalogProducts] = useState([])
-  const [catalogReady, setCatalogReady] = useState(false)
+  const [cartProducts, setCartProducts] = useState([])
   const [cartOpen, setCartOpen] = useState(false)
   const [cartPulse, setCartPulse] = useState(0)
   const [toast, setToast] = useState('')
@@ -147,37 +146,63 @@ export default function App() {
     localStorage.setItem('dido-cart', JSON.stringify(cart))
   }, [cart])
 
-  const lookupProducts = catalogReady ? catalogProducts : store.catalogProducts.length ? store.catalogProducts : store.products
+  const pagePath = route.path === '/panier' ? lastShopPath.current.split('?')[0] : route.path
+  const pageParams =
+    route.path === '/panier'
+      ? new URLSearchParams(lastShopPath.current.split('?')[1] || '')
+      : route.params
+  const pageNumber = Math.max(1, Number(pageParams.get('page') || 1) || 1)
+  const categoryId = pageParams.get('categorie') || ''
+  const productId = pagePath.startsWith('/produit/') ? pagePath.split('/')[2] : ''
+  const isAdmin = route.path.startsWith('/admin')
+  const isHome = pagePath === '/' || pagePath === ''
+
+  const homeReq = useApi('shop.home', {}, [lang], isHome && !isAdmin)
+  const productsReq = useApi(
+    'shop.products',
+    { page: pageNumber, category: categoryId },
+    [lang, pageNumber, categoryId],
+    pagePath === '/boutique',
+  )
+  const categoriesReq = useApi('shop.categories', { page: pageNumber }, [lang, pageNumber], pagePath === '/categories')
+  const productReq = useApi('shop.product', { id: productId }, [lang, productId], Boolean(productId))
+  const settingsReq = useApi('shop.settings', {}, [lang], !isAdmin && !isHome)
+  const cartIds = cart.map((line) => line.productId).join(',')
+  const cartReq = useApi(
+    'shop.cart',
+    { productIds: cart.map((line) => line.productId) },
+    [lang, cartIds],
+    !isAdmin && cart.length > 0 && (cartOpen || pagePath === '/commande'),
+  )
+
+  const settings =
+    (isHome ? homeReq.payload && {
+      homePrice: homeReq.payload.delivery_prices?.home ?? 800,
+      deskPrice: homeReq.payload.delivery_prices?.desk ?? 600,
+      hours: homeReq.payload.hours || '',
+      heroKicker: homeReq.payload.hero_section?.kicker || '',
+      heroTitle: homeReq.payload.hero_section?.title || '',
+      heroSeason: homeReq.payload.hero_section?.season || '',
+      heroText: homeReq.payload.hero_section?.text || '',
+      shopOpen: homeReq.payload.shop_open !== false,
+    } : null) ||
+    (productReq.payload ? { shopOpen: productReq.payload.shop_open !== false, ...(settingsReq.payload?.settings || {}) } : null) ||
+    settingsReq.payload?.settings || { homePrice: 800, deskPrice: 600, hours: '', shopOpen: true }
+
+  const lookupProducts = cartReq.payload?.products || cartProducts
 
   useEffect(() => {
-    if (route.path.startsWith('/admin')) return undefined
-    if (store.catalogReady) {
-      setCatalogProducts(store.catalogProducts)
-      setCatalogReady(true)
-      return undefined
-    }
-    if (catalogReady) return undefined
-    if (store.loading || store.error) return undefined
-    if (!(cart.length || cartOpen || route.path !== '/')) return undefined
-
-    let cancelled = false
-    loadShopCatalog().then((catalog) => {
-      if (cancelled || !catalog.ok) return
-      setCatalogProducts(catalog.products)
-      setCatalogReady(true)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [store, catalogReady, cart.length, cartOpen, route.path])
+    if (cartReq.payload?.products) setCartProducts(cartReq.payload.products)
+  }, [cartReq.payload])
 
   useEffect(() => {
-    if (!catalogReady) return
+    if (!cartReq.payload?.products) return
+    const known = new Set(cartReq.payload.products.map((product) => product.id))
     setCart((current) => {
-      const next = current.filter((line) => getProduct(lookupProducts, line.productId))
+      const next = current.filter((line) => known.has(line.productId))
       return next.length === current.length ? current : next
     })
-  }, [catalogReady, lookupProducts])
+  }, [cartReq.payload])
 
   useEffect(() => {
     document.getElementById('boot-splash')?.remove()
@@ -207,7 +232,9 @@ export default function App() {
         lastShopPath.current = query ? `${route.path}?${query}` : route.path
       }
     }
+  }, [route.path, route.params])
 
+  useEffect(() => {
     if (route.path.startsWith('/admin')) {
       document.title = t('title.admin')
       setMeta('description', t('title.admin'))
@@ -219,13 +246,15 @@ export default function App() {
 
     const metaPath = route.path === '/panier' ? '/panier' : route.path
     const metaParams = route.path === '/panier' ? new URLSearchParams() : route.params
-    const meta = pageMeta(metaPath, metaParams, lookupProducts, store.categories, t, loc)
+    const metaProducts = productReq.payload?.product ? [productReq.payload.product] : productsReq.payload?.products || homeReq.payload?.products?.products || []
+    const metaCategories = categoriesReq.payload?.categories || homeReq.payload?.categories?.categories || []
+    const meta = pageMeta(metaPath, metaParams, metaProducts, metaCategories, t, loc)
     document.title = meta.title
     setMeta('description', meta.description)
     setMeta('robots', 'index, follow')
     setMeta('og:title', meta.title, 'property')
     setMeta('og:description', meta.description, 'property')
-  }, [route, t, loc, lang, lookupProducts, store.categories])
+  }, [route, t, loc, lang, productReq.payload, productsReq.payload, categoriesReq.payload, homeReq.payload])
 
   function flash(message) {
     setToast(message)
@@ -234,7 +263,7 @@ export default function App() {
   }
 
   function handleAddToCart(product, size = 'M', qty = 1, colorId) {
-    if (store.settings.shopOpen === false) {
+    if (settings.shopOpen === false) {
       flash(t('toast.closed'))
       return
     }
@@ -319,7 +348,6 @@ export default function App() {
     localStorage.setItem('dido-order', JSON.stringify(stamped))
     setCart([])
     setCartOpen(false)
-    refreshStore()
     return true
   }
 
@@ -340,9 +368,19 @@ export default function App() {
     return <AdminApp path={route.path} />
   }
 
-  const waitingForCatalog = route.path !== '/' && route.path !== '' && !store.catalogReady && !catalogReady
+  const activeReq = isHome
+    ? homeReq
+    : pagePath === '/boutique'
+      ? productsReq
+      : pagePath === '/categories'
+        ? categoriesReq
+        : pagePath.startsWith('/produit/')
+          ? productReq
+          : pagePath.startsWith('/aide/') || pagePath === '/commande'
+            ? settingsReq
+            : { loading: false, error: '' }
 
-  if (store.loading || (waitingForCatalog && !store.error)) {
+  if (activeReq.loading) {
     return (
       <div className="app-shell">
         <BootLoader leaving={bootLeaving} onHidden={() => setBooting(false)} />
@@ -350,14 +388,14 @@ export default function App() {
     )
   }
 
-  if (store.error) {
+  if (activeReq.error) {
     return (
       <div className="app-shell">
         <Header cartCount={cartCount} cartPulse={cartPulse} onOpenCart={() => setCartOpen(true)} />
         <main className="page">
           <section className="section">
             <div className="wrap empty-panel">
-              <h1>{publicErrorMessage(store.error, t)}</h1>
+              <h1>{publicErrorMessage(activeReq.error, t)}</h1>
             </div>
           </section>
         </main>
@@ -365,15 +403,9 @@ export default function App() {
     )
   }
 
-  const pagePath = route.path === '/panier' ? lastShopPath.current.split('?')[0] : route.path
-  const pageParams =
-    route.path === '/panier'
-      ? new URLSearchParams(lastShopPath.current.split('?')[1] || '')
-      : route.params
-
   const cardProps = {
     cart,
-    shopOpen: store.settings.shopOpen !== false,
+    shopOpen: settings.shopOpen !== false,
     onAddToCart: handleAddToCart,
     onSetLineQty: setLineQty,
     onRemoveProduct: removeProduct,
@@ -382,32 +414,41 @@ export default function App() {
 
   let page = (
     <Home
-      categories={store.categories}
-      products={store.products}
-      settings={store.settings}
-      availableCount={store.availableCount}
-      categoryCount={store.categoryCount}
+      categories={homeReq.payload?.categories?.categories || []}
+      products={homeReq.payload?.products?.products || []}
+      settings={settings}
+      availableCount={homeReq.payload?.products?.Item_count || 0}
+      categoryCount={homeReq.payload?.categories?.Item_count || 0}
       {...cardProps}
     />
   )
   if (pagePath === '/boutique') {
     page = (
       <Boutique
-        categoryId={pageParams.get('categorie')}
-        categories={store.categories}
-        products={lookupProducts}
+        categoryId={categoryId}
+        categories={productsReq.payload?.categories || []}
+        page={productsReq.payload?.page || pageNumber}
+        pageCount={productsReq.payload?.page_count || 1}
+        products={productsReq.payload?.products || []}
         {...cardProps}
       />
     )
   } else if (pagePath === '/categories') {
-    page = <Categories categories={store.categories} products={lookupProducts} />
+    page = (
+      <Categories
+        categories={categoriesReq.payload?.categories || []}
+        page={categoriesReq.payload?.page || pageNumber}
+        pageCount={categoriesReq.payload?.page_count || 1}
+      />
+    )
   } else if (pagePath.startsWith('/produit/')) {
     page = (
       <Product
         key={pagePath.split('/')[2]}
         productId={pagePath.split('/')[2]}
-        products={lookupProducts}
-        shopOpen={store.settings.shopOpen !== false}
+        product={productReq.payload?.product || null}
+        related={productReq.payload?.related || []}
+        shopOpen={settings.shopOpen !== false}
         onAddToCart={handleAddToCart}
         onOpenCart={() => setCartOpen(true)}
         {...cardProps}
@@ -418,8 +459,7 @@ export default function App() {
       <Checkout
         cart={cart}
         products={lookupProducts}
-        orders={store.orders}
-        settings={store.settings}
+        settings={settings}
         onPlaceOrder={placeOrder}
         onSetLineQty={setLineQty}
         onRemove={removeLine}
@@ -430,23 +470,23 @@ export default function App() {
   } else if (pagePath === '/commande/confirmation') {
     page = <OrderResult order={lastOrder} />
   } else if (pagePath.startsWith('/aide/')) {
-    page = <Help page={pagePath.split('/')[2]} settings={store.settings} />
+    page = <Help page={pagePath.split('/')[2]} settings={settings} />
   }
 
   return (
     <div className="app-shell">
       {booting && <BootLoader leaving={bootLeaving} onHidden={() => setBooting(false)} />}
-      {store.settings.shopOpen === false && (
+      {settings.shopOpen === false && (
         <p className="shop-closed">{t('shopClosed.banner')}</p>
       )}
       <Header cartCount={cartCount} cartPulse={cartPulse} onOpenCart={() => setCartOpen(true)} />
       {page}
-      <Footer settings={store.settings} onOpenCart={() => setCartOpen(true)} />
+      <Footer settings={settings} onOpenCart={() => setCartOpen(true)} />
       <CartDrawer
         open={cartOpen}
         cart={cart}
         products={lookupProducts}
-        settings={store.settings}
+        settings={settings}
         onClose={() => setCartOpen(false)}
         onSetLineQty={setLineQty}
         onRemove={removeLine}

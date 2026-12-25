@@ -1,4 +1,6 @@
-import { CODES, fail, listPayload, ok } from './envelope.ts'
+import { CODES, fail, ok, pagePayload } from './envelope.ts'
+import { localize, pageRange, readLang, readPage, type Lang } from './lang.ts'
+import locations from './locations.json' with { type: 'json' }
 import {
   hashPassword,
   loginStaff,
@@ -186,6 +188,7 @@ const CONFIRMER_ACTIONS = new Set([
   'admin.order.status',
   'admin.order.items',
   'admin.products.list',
+  'admin.products.search',
   'admin.notes.list',
   'admin.note.create',
   'admin.note.handled',
@@ -215,9 +218,9 @@ export async function handleAdmin(
 
     switch (action) {
       case 'admin.dashboard':
-        return await adminDashboard(supabaseAdmin)
+        return await adminDashboard(body, supabaseAdmin)
       case 'admin.orders.list':
-        return await adminOrdersList(supabaseAdmin)
+        return await adminOrdersList(body, supabaseAdmin)
       case 'admin.order.get':
         return await adminOrderGet(body, supabaseAdmin)
       case 'admin.order.status':
@@ -227,7 +230,7 @@ export async function handleAdmin(
       case 'admin.order.delete':
         return await adminOrderDelete(body, supabaseAdmin)
       case 'admin.notes.list':
-        return await adminNotesList(supabaseAdmin)
+        return await adminNotesList(body, supabaseAdmin)
       case 'admin.note.create':
         return await adminNoteCreate(body, supabaseAdmin, session)
       case 'admin.note.handled':
@@ -235,13 +238,21 @@ export async function handleAdmin(
       case 'admin.note.delete':
         return await adminNoteDelete(body, supabaseAdmin, session)
       case 'admin.products.list':
-        return await adminProductsList(supabaseAdmin)
+        return await adminProductsList(body, supabaseAdmin)
+      case 'admin.product.get':
+        return await adminProductGet(body, supabaseAdmin)
+      case 'admin.products.search':
+        return await adminProductsSearch(body, supabaseAdmin)
       case 'admin.product.save':
         return await adminProductSave(body, supabaseAdmin)
       case 'admin.product.delete':
         return await adminProductDelete(body, supabaseAdmin)
       case 'admin.categories.list':
-        return await adminCategoriesList(supabaseAdmin)
+        return await adminCategoriesList(body, supabaseAdmin)
+      case 'admin.category.get':
+        return await adminCategoryGet(body, supabaseAdmin)
+      case 'admin.categories.options':
+        return await adminCategoriesOptions(body, supabaseAdmin)
       case 'admin.category.save':
         return await adminCategorySave(body, supabaseAdmin)
       case 'admin.category.delete':
@@ -251,7 +262,7 @@ export async function handleAdmin(
       case 'admin.settings.save':
         return await adminSettingsSave(body, supabaseAdmin)
       case 'admin.staff.list':
-        return await adminStaffList(supabaseAdmin)
+        return await adminStaffList(body, supabaseAdmin)
       case 'admin.staff.save':
         return await adminStaffSave(body, supabaseAdmin)
       case 'admin.usage':
@@ -319,54 +330,80 @@ async function adminUsage(supabaseAdmin: SupabaseAdmin) {
   })
 }
 
-async function adminDashboard(supabaseAdmin: SupabaseAdmin) {
-  const [orders, products, categories] = await Promise.all([
-    loadOrders(supabaseAdmin),
-    loadProducts(supabaseAdmin),
-    loadCategories(supabaseAdmin),
-  ])
+async function adminDashboard(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const lang = readLang(body.lang)
+  const [{ data: orderRows, error: orderError }, { data: productRows, error: productError }, { count: categoryCount, error: categoryError }] =
+    await Promise.all([
+      supabaseAdmin.from('orders').select('id, customer, phone, wilaya_code, wilaya, status, total, delivery, created_at').order('created_at', { ascending: false }),
+      supabaseAdmin.from('products').select('id, name, available, main_color_id'),
+      supabaseAdmin.from('categories').select('id', { count: 'exact', head: true }),
+    ])
+  if (orderError) return fail(CODES.server, orderError.message || 'Could not load orders', 500)
+  if (productError) return fail(CODES.server, productError.message || 'Could not load products', 500)
+  if (categoryError) return fail(CODES.server, categoryError.message || 'Could not load categories', 500)
+
+  const orders = (orderRows || []) as Array<Pick<OrderRow, 'id' | 'customer' | 'phone' | 'wilaya_code' | 'wilaya' | 'status' | 'total' | 'delivery' | 'created_at'>>
+  const products = (productRows || []) as Array<{ id: string; name: unknown; available: boolean; main_color_id: string | null }>
   const activeOrders = orders.filter((order) => order.status !== 'Annulée')
   const revenue = activeOrders.reduce((sum, order) => sum + Number(order.total || 0), 0)
-  const delivered = orders.filter((order) => order.status === 'Livrée').length
-  const home = orders.filter((order) => !isDeskDelivery(order.delivery)).length
-  const desk = orders.filter((order) => isDeskDelivery(order.delivery)).length
   const wilayaCounts: Record<string, number> = {}
   orders.forEach((order) => {
-    const label = order.wilaya || order.wilayaCode || ''
+    const label = localizedWilaya(order.wilaya_code, order.wilaya, lang)
     if (!label) return
     wilayaCounts[label] = (wilayaCounts[label] || 0) + 1
   })
-  const topWilayas = Object.entries(wilayaCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
-    .map(([label, value]) => ({ label, value }))
-  const unavailableProducts = products.filter((product) => product.available === false)
+  const unavailable = products.filter((product) => product.available === false)
 
   return ok({
     revenue,
     orders: orders.length,
     fresh: orders.filter((order) => order.status === 'Nouvelle').length,
-    delivered,
+    delivered: orders.filter((order) => order.status === 'Livrée').length,
     average: activeOrders.length ? Math.round(revenue / activeOrders.length) : 0,
     products: products.length,
-    unavailable: unavailableProducts.length,
-    categories: categories.length,
-    home,
-    desk,
+    unavailable: unavailable.length,
+    categories: Number(categoryCount || 0),
+    home: orders.filter((order) => !isDeskDelivery(order.delivery)).length,
+    desk: orders.filter((order) => isDeskDelivery(order.delivery)).length,
     statuses: ORDER_STATUSES.map((status) => ({
       status,
       label: status,
       value: orders.filter((order) => order.status === status).length,
     })),
-    topWilayas,
-    latestOrders: orders.slice(0, 6),
-    unavailableProducts,
+    topWilayas: Object.entries(wilayaCounts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([label, value]) => ({ label, value })),
+    latestOrders: orders.slice(0, 6).map((order) => orderListRow(order, lang)),
+    unavailableProducts: unavailable.map((product) => ({
+      id: product.id,
+      name: localize(product.name, lang),
+    })),
   })
 }
 
-async function adminOrdersList(supabaseAdmin: SupabaseAdmin) {
-  const orders = await loadOrders(supabaseAdmin)
-  return ok(listPayload('orders', orders))
+async function adminOrdersList(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const lang = readLang(body.lang)
+  const page = readPage(body.page)
+  const pageSize = 6
+  const { from, to } = pageRange(page, pageSize)
+  let query = applyOrderFilters(
+    supabaseAdmin
+      .from('orders')
+      .select('id, customer, phone, wilaya_code, wilaya, total, status, created_at, delivery', { count: 'exact' })
+      .order('created_at', { ascending: false }),
+    body,
+  )
+
+  const { data, error, count } = await query.range(from, to)
+  if (error && isRangeError(error)) {
+    const counted = await countOrders(body, supabaseAdmin)
+    if (counted.error) return fail(CODES.server, counted.error || 'Could not load orders', 500)
+    return ok(pagePayload('orders', [], counted.count, page, pageSize))
+  }
+  if (error) return fail(CODES.server, error.message || 'Could not load orders', 500)
+  const orders = ((data || []) as OrderRow[]).map((order) => orderListRow(order, lang))
+  return ok(pagePayload('orders', orders, Number(count || 0), page, pageSize))
 }
 
 async function adminOrderGet(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -374,7 +411,7 @@ async function adminOrderGet(body: Json, supabaseAdmin: SupabaseAdmin) {
   if (!id) return fail(CODES.validation, 'Order id is required', 400)
   const order = await loadOrder(supabaseAdmin, id)
   if (!order) return fail(CODES.notFound, 'Order not found', 404)
-  return ok({ order })
+  return ok({ order: localizeOrder(order, readLang(body.lang)) })
 }
 
 async function adminOrderStatus(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
@@ -385,7 +422,7 @@ async function adminOrderStatus(body: Json, supabaseAdmin: SupabaseAdmin, sessio
 
   const current = await loadOrder(supabaseAdmin, id)
   if (!current) return fail(CODES.notFound, 'Order not found', 404)
-  if (current.status === status) return ok({ order: current })
+  if (current.status === status) return ok({ order: localizeOrder(current, readLang(body.lang)) })
   if (!canSetStatus(current.status, status, session.role)) {
     return fail(CODES.forbidden, 'Status change is not allowed', 403)
   }
@@ -395,7 +432,7 @@ async function adminOrderStatus(body: Json, supabaseAdmin: SupabaseAdmin, sessio
 
   await insertHistory(supabaseAdmin, id, session, 'status', { from: current.status, to: status })
   const order = await loadOrder(supabaseAdmin, id)
-  return ok({ order })
+  return ok({ order: order ? localizeOrder(order, readLang(body.lang)) : null })
 }
 
 async function adminOrderItems(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
@@ -468,7 +505,7 @@ async function adminOrderItems(body: Json, supabaseAdmin: SupabaseAdmin, session
 
   await insertHistory(supabaseAdmin, id, session, 'items', {})
   const order = await loadOrder(supabaseAdmin, id)
-  return ok({ order })
+  return ok({ order: order ? localizeOrder(order, readLang(body.lang)) : null })
 }
 
 async function adminOrderDelete(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -481,18 +518,35 @@ async function adminOrderDelete(body: Json, supabaseAdmin: SupabaseAdmin) {
   return ok({ id })
 }
 
-async function adminNotesList(supabaseAdmin: SupabaseAdmin) {
-  const orders = await loadOrders(supabaseAdmin)
-  const notes = orders
-    .flatMap((order) =>
-      (order.staffNotes || []).map((note) => ({
-        ...note,
-        orderId: order.id,
-        customer: order.customer,
-      })),
-    )
-    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-  return ok(listPayload('notes', notes))
+async function adminNotesList(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const page = readPage(body.page)
+  const pageSize = 10
+  const { from, to } = pageRange(page, pageSize)
+  const phoneOrderIds = await notePhoneOrderIds(body, supabaseAdmin)
+  let query = applyNoteFilters(
+    supabaseAdmin
+      .from('order_notes')
+      .select('id, order_id, text, handled, author_id, author_name, author_role, created_at, orders(customer, phone)', { count: 'exact' })
+      .order('created_at', { ascending: false }),
+    body,
+    phoneOrderIds,
+  )
+
+  const { data, error, count } = await query.range(from, to)
+  const authors = await loadNoteAuthors(supabaseAdmin)
+  if (error && isRangeError(error)) {
+    const counted = await countNotes(body, supabaseAdmin)
+    if (counted.error) return fail(CODES.server, counted.error || 'Could not load notes', 500)
+    return ok({ ...pagePayload('notes', [], counted.count, page, pageSize), authors })
+  }
+  if (error) return fail(CODES.server, error.message || 'Could not load notes', 500)
+  const notes = ((data || []) as Array<NoteRow & { orders?: { customer?: string; phone?: string } | null }>).map((note) => ({
+    ...mapNote(note),
+    orderId: note.order_id,
+    customer: note.orders?.customer || '',
+    phone: note.orders?.phone || '',
+  }))
+  return ok({ ...pagePayload('notes', notes, Number(count || 0), page, pageSize), authors })
 }
 
 async function adminNoteCreate(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
@@ -516,7 +570,7 @@ async function adminNoteCreate(body: Json, supabaseAdmin: SupabaseAdmin, session
   if (error) return fail(CODES.server, error.message || 'Could not save note', 500)
   await insertHistory(supabaseAdmin, orderId, session, 'note', { text })
   const order = await loadOrder(supabaseAdmin, orderId)
-  return ok({ note: mapNote(note as NoteRow), order })
+  return ok({ note: mapNote(note as NoteRow), order: order ? localizeOrder(order, readLang(body.lang)) : null })
 }
 
 async function adminNoteHandled(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -537,7 +591,7 @@ async function adminNoteHandled(body: Json, supabaseAdmin: SupabaseAdmin) {
   const { error } = await supabaseAdmin.from('order_notes').update({ handled: body.handled }).eq('id', noteId)
   if (error) return fail(CODES.server, error.message || 'Could not update note', 500)
   const order = await loadOrder(supabaseAdmin, orderId)
-  return ok({ note: mapNote({ ...(data as NoteRow), handled: body.handled }), order })
+  return ok({ note: mapNote({ ...(data as NoteRow), handled: body.handled }), order: order ? localizeOrder(order, readLang(body.lang)) : null })
 }
 
 async function adminNoteDelete(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
@@ -558,12 +612,84 @@ async function adminNoteDelete(body: Json, supabaseAdmin: SupabaseAdmin, session
   const { error } = await supabaseAdmin.from('order_notes').delete().eq('id', noteId).eq('order_id', orderId)
   if (error) return fail(CODES.server, error.message || 'Could not delete note', 500)
   const order = await loadOrder(supabaseAdmin, orderId)
-  return ok({ id: noteId, order })
+  return ok({ id: noteId, order: order ? localizeOrder(order, readLang(body.lang)) : null })
 }
 
-async function adminProductsList(supabaseAdmin: SupabaseAdmin) {
-  const products = await loadProducts(supabaseAdmin)
-  return ok(listPayload('products', products))
+async function adminProductsList(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const lang = readLang(body.lang)
+  const page = readPage(body.page)
+  const pageSize = 12
+  const { from, to } = pageRange(page, pageSize)
+  let query = applyProductFilters(
+    supabaseAdmin
+      .from('products')
+      .select('id, name, price, available, main_color_id, category_id, flags', { count: 'exact' })
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    body,
+  )
+
+  const { data, error, count } = await query.range(from, to)
+  if (error && isRangeError(error)) {
+    const counted = await countAdminProducts(body, supabaseAdmin)
+    if (counted.error) return fail(CODES.server, counted.error || 'Could not load products', 500)
+    return ok(pagePayload('products', [], counted.count, page, pageSize))
+  }
+  if (error) return fail(CODES.server, error.message || 'Could not load products', 500)
+  const rows = (data || []) as ProductRow[]
+  const covers = await loadCoverMap(supabaseAdmin, rows)
+  const products = rows.map((row) => ({
+    id: row.id,
+    name: localize(row.name, lang),
+    price: Number(row.price || 0),
+    available: row.available !== false,
+    image: covers.get(row.id)?.image || '',
+    focus: covers.get(row.id)?.focus || 'center',
+  }))
+  return ok(pagePayload('products', products, Number(count || 0), page, pageSize))
+}
+
+async function adminProductGet(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const id = String(body.id ?? '').trim()
+  if (!id) return fail(CODES.validation, 'Product id is required', 400)
+  const product = await loadProduct(supabaseAdmin, id)
+  if (!product) return fail(CODES.notFound, 'Product not found', 404)
+  return ok({ product })
+}
+
+async function adminProductsSearch(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const lang = readLang(body.lang)
+  const search = cleanSearch(body.query)
+  let query = supabaseAdmin
+    .from('products')
+    .select('*')
+    .order('sort_order', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(8)
+  if (search) query = query.or(`name->>fr.ilike.%${search}%,name->>en.ilike.%${search}%,name->>ar.ilike.%${search}%,blurb->>fr.ilike.%${search}%`)
+  const { data, error } = await query
+  if (error) return fail(CODES.server, error.message || 'Could not search products', 500)
+  const products = await attachAdminColors(supabaseAdmin, (data || []) as ProductRow[])
+  return ok({
+    products: products.map((product) => ({
+      id: product.id,
+      name: localize(product.name, lang),
+      blurb: localize(product.blurb, lang),
+      price: product.price,
+      available: product.available,
+      category: product.category,
+      mainColorId: product.mainColorId,
+      packageCoeff: product.packageCoeff,
+      sizes: product.sizes,
+      colors: product.colors.map((color) => ({
+        id: color.id,
+        name: localize(color.name, lang),
+        hex: color.hex,
+        image: color.image,
+        focus: color.focus,
+      })),
+    })),
+  })
 }
 
 async function adminProductSave(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -711,9 +837,50 @@ async function referencedProductImages(supabaseAdmin: SupabaseAdmin) {
   )
 }
 
-async function adminCategoriesList(supabaseAdmin: SupabaseAdmin) {
+async function adminCategoriesList(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const lang = readLang(body.lang)
+  const page = readPage(body.page)
+  const pageSize = 12
   const categories = await loadCategories(supabaseAdmin)
-  return ok(listPayload('categories', categories))
+  const search = cleanSearch(body.query).toLowerCase()
+  const filtered = search
+    ? categories.filter((category) =>
+        [category.name.fr, category.name.en, category.name.ar, category.detail.fr, category.detail.en, category.detail.ar]
+          .join(' ')
+          .toLowerCase()
+          .includes(search),
+      )
+    : categories
+  const start = (page - 1) * pageSize
+  const pageRows = filtered.slice(start, start + pageSize)
+  const counts = await categoryProductCounts(supabaseAdmin, pageRows.map((category) => category.id))
+  const rows = pageRows.map((category) => ({
+    id: category.id,
+    name: localize(category.name, lang),
+    detail: localize(category.detail, lang),
+    image: category.image,
+    product_count: counts.get(category.id) || 0,
+  }))
+  return ok(pagePayload('categories', rows, filtered.length, page, pageSize))
+}
+
+async function adminCategoryGet(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const id = String(body.id ?? '').trim()
+  if (!id) return fail(CODES.validation, 'Category id is required', 400)
+  const category = (await loadCategories(supabaseAdmin)).find((item) => item.id === id)
+  if (!category) return fail(CODES.notFound, 'Category not found', 404)
+  const counts = await categoryProductCounts(supabaseAdmin, [id])
+  return ok({ category, product_count: counts.get(id) || 0 })
+}
+
+async function adminCategoriesOptions(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const lang = readLang(body.lang)
+  const categories = await loadCategories(supabaseAdmin)
+  return ok({
+    categories: categories
+      .filter((category) => category.id !== 'nouveautes')
+      .map((category) => ({ id: category.id, name: localize(category.name, lang) })),
+  })
 }
 
 async function adminCategorySave(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -806,9 +973,19 @@ async function adminSettingsSave(body: Json, supabaseAdmin: SupabaseAdmin) {
   return ok({ settings: settings || mapSettings(row as SettingsRow) })
 }
 
-async function adminStaffList(supabaseAdmin: SupabaseAdmin) {
-  const staff = await loadStaff(supabaseAdmin)
-  return ok(listPayload('staff', staff))
+async function adminStaffList(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const page = readPage(body.page)
+  const pageSize = 10
+  const search = cleanSearch(body.query).toLowerCase()
+  const status = String(body.status || 'all')
+  let staff = await loadStaff(supabaseAdmin)
+  if (status === 'on') staff = staff.filter((person) => person.active !== false)
+  if (status === 'off') staff = staff.filter((person) => person.active === false)
+  if (search) {
+    staff = staff.filter((person) => `${person.name} ${person.username}`.toLowerCase().includes(search))
+  }
+  const start = (page - 1) * pageSize
+  return ok(pagePayload('staff', staff.slice(start, start + pageSize), staff.length, page, pageSize))
 }
 
 async function adminStaffSave(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -1050,6 +1227,220 @@ async function nextSortOrder(supabaseAdmin: SupabaseAdmin, table: string, prepen
   const values = ((data || []) as Array<{ sort_order: number }>).map((row) => Number(row.sort_order || 0))
   if (!values.length) return 0
   return prepend ? Math.min(...values) - 1 : Math.max(...values) + 1
+}
+
+function orderListRow(
+  order: Pick<OrderRow, 'id' | 'customer' | 'phone' | 'wilaya_code' | 'wilaya' | 'total' | 'status'>,
+  lang: Lang,
+) {
+  return {
+    id: order.id,
+    customer: order.customer,
+    phone: order.phone,
+    wilaya: localizedWilaya(order.wilaya_code, order.wilaya, lang),
+    total: Number(order.total || 0),
+    status: order.status,
+  }
+}
+
+function localizeOrder(order: ReturnType<typeof mapOrder>, lang: Lang) {
+  return {
+    ...order,
+    wilaya: localizedWilaya(order.wilayaCode, order.wilaya, lang),
+    commune: localizedCommune(order.wilayaCode, order.commune, lang),
+    items: order.items.map((item) => ({
+      ...item,
+      name: localize(item.name, lang),
+      color: localize(item.color, lang),
+    })),
+  }
+}
+
+function localizedWilaya(code: unknown, fallback: unknown, lang: Lang) {
+  const wilayas = (locations as { wilayas: Array<{ code: string; fr: string; en: string; ar: string }> }).wilayas
+  const match = wilayas.find((wilaya) => wilaya.code === String(code || '') || wilaya.fr === String(fallback || ''))
+  return match ? localize(match, lang) : String(fallback || '')
+}
+
+function localizedCommune(wilayaCode: unknown, fallback: unknown, lang: Lang) {
+  const communes = (locations as { communes: Array<{ w: string; fr: string; en: string; ar: string }> }).communes
+  const match = communes.find(
+    (commune) => commune.w === String(wilayaCode || '') && (commune.fr === String(fallback || '') || commune.en === String(fallback || '') || commune.ar === String(fallback || '')),
+  )
+  return match ? localize(match, lang) : String(fallback || '')
+}
+
+function cleanSearch(value: unknown) {
+  return String(value || '')
+    .replace(/[%_,]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function isRangeError(error: { message?: string } | null) {
+  return Boolean(error && String(error.message || '').toLowerCase().includes('range'))
+}
+
+function applyOrderFilters(query: any, body: Json) {
+  const status = String(body.status || '').trim()
+  if (status && status !== 'all') query = query.eq('status', status)
+  const wilaya = String(body.wilaya || '').trim()
+  if (wilaya && wilaya !== 'all') query = query.eq('wilaya_code', wilaya)
+  const delivery = String(body.delivery || '').trim()
+  if (delivery === 'home') query = query.eq('delivery', 'À domicile')
+  if (delivery === 'desk') query = query.eq('delivery', 'Au bureau')
+  const bounds = dateBounds(String(body.dateRange || 'all'))
+  if (bounds) query = query.gte('created_at', bounds)
+  const search = cleanSearch(body.query)
+  if (search) {
+    const phone = search.replace(/\D/g, '')
+    const filters = [`id.ilike.%${search}%`, `customer.ilike.%${search}%`, `wilaya.ilike.%${search}%`, `commune.ilike.%${search}%`]
+    if (phone.length >= 2) filters.push(`phone.ilike.%${phone}%`)
+    query = query.or(filters.join(','))
+  }
+  return query
+}
+
+async function countOrders(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const query = applyOrderFilters(supabaseAdmin.from('orders').select('id', { count: 'exact', head: true }), body)
+  const { count, error } = await query
+  return { count: Number(count || 0), error: error?.message || '' }
+}
+
+async function notePhoneOrderIds(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const search = cleanSearch(body.query)
+  const phone = search.replace(/\D/g, '')
+  if (!search || phone.length < 2) return [] as string[]
+  const { data: phoneOrders } = await supabaseAdmin.from('orders').select('id').ilike('phone', `%${phone}%`)
+  return ((phoneOrders || []) as Array<{ id: string }>).map((row) => row.id)
+}
+
+function applyNoteFilters(query: any, body: Json, phoneOrderIds: string[]) {
+  const handled = String(body.handled || 'all')
+  if (handled === 'open') query = query.eq('handled', false)
+  if (handled === 'done') query = query.eq('handled', true)
+  const author = String(body.author || '').trim()
+  if (author && author !== 'all') query = query.eq('author_id', author)
+  const search = cleanSearch(body.query)
+  if (search) {
+    query = query.or(`text.ilike.%${search}%,author_name.ilike.%${search}%,order_id.ilike.%${search}%`)
+    if (phoneOrderIds.length) query = query.in('order_id', phoneOrderIds)
+  }
+  return query
+}
+
+async function countNotes(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const phoneOrderIds = await notePhoneOrderIds(body, supabaseAdmin)
+  const query = applyNoteFilters(supabaseAdmin.from('order_notes').select('id', { count: 'exact', head: true }), body, phoneOrderIds)
+  const { count, error } = await query
+  return { count: Number(count || 0), error: error?.message || '' }
+}
+
+async function loadNoteAuthors(supabaseAdmin: SupabaseAdmin) {
+  const { data } = await supabaseAdmin.from('order_notes').select('author_id, author_name')
+  const seen = new Map<string, string>()
+  for (const row of (data || []) as Array<{ author_id?: string; author_name?: string }>) {
+    const id = String(row.author_id || '').trim()
+    if (!id || seen.has(id)) continue
+    seen.set(id, String(row.author_name || id))
+  }
+  return [...seen.entries()].map(([id, name]) => ({ id, name }))
+}
+
+function applyProductFilters(query: any, body: Json) {
+  const availability = String(body.availability || 'all')
+  if (availability === 'available') query = query.eq('available', true)
+  if (availability === 'unavailable') query = query.eq('available', false)
+  const category = String(body.category || '').trim()
+  if (category && category !== 'all') {
+    if (category === 'nouveautes') query = query.contains('flags', ['Nouveauté'])
+    else query = query.eq('category_id', category)
+  }
+  const search = cleanSearch(body.query)
+  if (search) query = query.or(`name->>fr.ilike.%${search}%,name->>en.ilike.%${search}%,name->>ar.ilike.%${search}%,blurb->>fr.ilike.%${search}%`)
+  return query
+}
+
+async function countAdminProducts(body: Json, supabaseAdmin: SupabaseAdmin) {
+  const query = applyProductFilters(supabaseAdmin.from('products').select('id', { count: 'exact', head: true }), body)
+  const { count, error } = await query
+  return { count: Number(count || 0), error: error?.message || '' }
+}
+
+function dateBounds(range: string) {
+  if (!range || range === 'all') return ''
+  const today = dateIsoFrom(new Date())
+  const start = new Date(`${today}T00:00:00+01:00`)
+  if (range === 'today') return start.toISOString()
+  if (range === 'week') {
+    start.setDate(start.getDate() - 6)
+    return start.toISOString()
+  }
+  if (range === 'month') {
+    start.setDate(start.getDate() - 29)
+    return start.toISOString()
+  }
+  if (range === 'thisMonth') {
+    const [year, month] = today.split('-')
+    return new Date(`${year}-${month}-01T00:00:00+01:00`).toISOString()
+  }
+  return ''
+}
+
+async function loadCoverMap(supabaseAdmin: SupabaseAdmin, rows: ProductRow[]) {
+  const covers = new Map<string, { image: string; focus: string }>()
+  if (!rows.length) return covers
+  const { data, error } = await supabaseAdmin
+    .from('product_colors')
+    .select('product_id, id, image, focus, sort_order')
+    .in('product_id', rows.map((row) => row.id))
+    .order('sort_order', { ascending: true })
+  if (error) throw new Error(error.message || 'Could not load product colors')
+  const byProduct = new Map<string, ColorRow[]>()
+  for (const color of (data || []) as ColorRow[]) {
+    const list = byProduct.get(color.product_id) || []
+    list.push(color)
+    byProduct.set(color.product_id, list)
+  }
+  for (const row of rows) {
+    const colors = byProduct.get(row.id) || []
+    const chosen = colors.find((color) => color.id === row.main_color_id) || colors[0]
+    covers.set(row.id, { image: chosen?.image || '', focus: chosen?.focus || 'center' })
+  }
+  return covers
+}
+
+async function attachAdminColors(supabaseAdmin: SupabaseAdmin, rows: ProductRow[]) {
+  if (!rows.length) return []
+  const { data, error } = await supabaseAdmin
+    .from('product_colors')
+    .select('*')
+    .in('product_id', rows.map((row) => row.id))
+    .order('sort_order', { ascending: true })
+  if (error) throw new Error(error.message || 'Could not load product colors')
+  const byProduct = new Map<string, ColorRow[]>()
+  for (const color of (data || []) as ColorRow[]) {
+    const list = byProduct.get(color.product_id) || []
+    list.push(color)
+    byProduct.set(color.product_id, list)
+  }
+  return rows.map((row) => mapProduct(row, byProduct.get(row.id) || []))
+}
+
+async function categoryProductCounts(supabaseAdmin: SupabaseAdmin, ids: string[]) {
+  const counts = new Map<string, number>()
+  if (!ids.length) return counts
+  const { data, error } = await supabaseAdmin.from('products').select('id, category_id, flags')
+  if (error) throw new Error(error.message || 'Could not count category products')
+  for (const id of ids) counts.set(id, 0)
+  for (const row of (data || []) as Array<{ category_id: string; flags: string[] | null }>) {
+    if (counts.has(row.category_id)) counts.set(row.category_id, (counts.get(row.category_id) || 0) + 1)
+    const flags = Array.isArray(row.flags) ? row.flags : []
+    if (counts.has('nouveautes') && flags.includes('Nouveauté')) {
+      counts.set('nouveautes', (counts.get('nouveautes') || 0) + 1)
+    }
+  }
+  return counts
 }
 
 function mapOrder(row: OrderRow, items: OrderItemRow[], notes: NoteRow[], history: HistoryRow[]) {

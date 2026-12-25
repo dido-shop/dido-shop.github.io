@@ -35,7 +35,6 @@ import {
   deleteProduct,
   deleteStaffMember,
   loadAdminOrder,
-  refreshStore,
   saveCategory,
   saveOrderItems,
   saveOrderStatus,
@@ -43,8 +42,10 @@ import {
   saveSettings,
   saveStaffMember,
   setOrderNoteHandled,
-  useStore,
 } from '../data/store.js'
+import { useApi, pageFromParams, paramOr, withPage, writeListQuery } from '../lib/useApi.js'
+import { useHashRoute } from '../lib/route.js'
+import Pager from '../components/Pager.jsx'
 import { categoryImages, resolveCategoryImage } from '../data/categoryImages.js'
 import { allowedStatuses, canSetStatus } from '../data/orderFlow.js'
 import { clearSession, readSession, sessionStillValid, writeSession } from '../data/staff.js'
@@ -353,14 +354,13 @@ function AdminLogin({ onLogin }) {
         <button className="btn btn-dark" type="submit">
           {t('admin.login')}
         </button>
-        <p className="muted-note">{t('admin.demo')}</p>
         <a href="#/">{t('admin.backShop')}</a>
       </form>
     </main>
   )
 }
 
-function ChartBars({ items }) {
+function ChartBars({ items = [] }) {
   const max = Math.max(...items.map((item) => item.value), 1)
   return (
     <div className="chart-bars">
@@ -408,7 +408,8 @@ function FlagCheck({ checked, label, onChange }) {
 
 export default function AdminApp({ path }) {
   const { t, loc, lang } = useLang()
-  const store = useStore('admin')
+  const route = useHashRoute()
+  const [reload, setReload] = useState(0)
   const [session, setSession] = useState(() => {
     const current = readSession()
     return sessionStillValid(current) ? current : null
@@ -426,49 +427,35 @@ export default function AdminApp({ path }) {
       : undefined
     : path.split('/')[3]
 
-  const selectedNote = useMemo(() => {
-    if (section !== 'notes' || !detailId) return null
-    for (const order of store.orders) {
-      const note = (order.staffNotes || []).find((item) => item.id === detailId)
-      if (note) return { order, note }
-    }
-    return null
-  }, [section, detailId, store.orders])
-
-  const stats = useMemo(() => {
-    const activeOrders = store.orders.filter((order) => order.status !== 'Annulée')
-    const revenue = activeOrders.reduce((sum, order) => sum + Number(order.total || 0), 0)
-    const delivered = store.orders.filter((order) => order.status === 'Livrée').length
-    const home = store.orders.filter((order) => !isDeskDelivery(order.delivery)).length
-    const desk = store.orders.filter((order) => isDeskDelivery(order.delivery)).length
-    const wilayaCounts = {}
-    store.orders.forEach((order) => {
-      const label = orderWilayaLabel(order, lang)
-      wilayaCounts[label] = (wilayaCounts[label] || 0) + 1
-    })
-    const topWilayas = Object.entries(wilayaCounts)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([label, value]) => ({ label, value }))
-
-    return {
-      revenue,
-      orders: store.orders.length,
-      fresh: store.orders.filter((order) => order.status === 'Nouvelle').length,
-      delivered,
-      average: activeOrders.length ? Math.round(revenue / activeOrders.length) : 0,
-      products: store.products.length,
-      unavailable: store.products.filter((product) => product.available === false).length,
-      categories: store.categories.length,
-      home,
-      desk,
-      statuses: orderStatuses.map((status) => ({
-        label: t(`status.${status}`),
-        value: store.orders.filter((order) => order.status === status).length,
-      })),
-      topWilayas,
-    }
-  }, [store, lang, t])
+  const noteOrderId = section === 'notes' && detailId ? route.params.get('commande') || '' : ''
+  const dashboardReq = useApi('admin.dashboard', {}, [lang, reload], Boolean(session && isAdmin && section === 'accueil'))
+  const settingsReq = useApi('shop.settings', {}, [lang, reload], Boolean(session && (section === 'commandes' || section === 'notes')))
+  const productReq = useApi(
+    'admin.product.get',
+    { id: detailId },
+    [lang, reload, detailId],
+    Boolean(session && isAdmin && section === 'produits' && detailId && detailId !== 'nouveau'),
+  )
+  const categoryReq = useApi(
+    'admin.category.get',
+    { id: detailId },
+    [lang, reload, detailId],
+    Boolean(session && isAdmin && section === 'categories' && detailId && detailId !== 'nouveau'),
+  )
+  const categoryOptionsReq = useApi(
+    'admin.categories.options',
+    {},
+    [lang, reload],
+    Boolean(session && isAdmin && section === 'produits' && Boolean(detailId)),
+  )
+  const adminSettingsReq = useApi('admin.settings.get', {}, [lang, reload], Boolean(session && isAdmin && section === 'reglages'))
+  const stats = {
+    ...(dashboardReq.payload || {}),
+    statuses: (dashboardReq.payload?.statuses || []).map((item) => ({
+      ...item,
+      label: t(`status.${item.status}`),
+    })),
+  }
 
   useEffect(() => {
     if (!session) return
@@ -508,7 +495,7 @@ export default function AdminApp({ path }) {
     const next = { ...result.payload.session, token: result.payload.token }
     writeSession(next)
     setSession(next)
-    refreshStore()
+    setReload((value) => value + 1)
     navigate(next.role === 'confirmer' ? '/admin/commandes' : '/admin')
     return { ok: true }
   }
@@ -517,7 +504,6 @@ export default function AdminApp({ path }) {
     await callApi('staff.logout', { token: readStaffToken() })
     clearSession()
     setSession(null)
-    refreshStore()
     navigate('/admin')
   }
 
@@ -536,11 +522,10 @@ export default function AdminApp({ path }) {
     }
   }
 
-  const listedOrder = store.orders.find((order) => order.id === detailId)
   const [detailOrder, setDetailOrder] = useState(null)
 
   useEffect(() => {
-    const orderId = section === 'commandes' && detailId ? detailId : selectedNote?.order?.id
+    const orderId = section === 'commandes' && detailId ? detailId : noteOrderId
     if (!session || !orderId || (section !== 'commandes' && section !== 'notes')) {
       setDetailOrder(null)
       return undefined
@@ -553,36 +538,22 @@ export default function AdminApp({ path }) {
     return () => {
       cancelled = true
     }
-  }, [session, section, detailId, selectedNote?.order?.id, listedOrder?.status, listedOrder?.staffNotes])
+  }, [session, section, detailId, noteOrderId, lang, reload])
 
   if (!session) return <AdminLogin onLogin={login} />
 
-  if (store.loading) {
-    return (
-      <div className="admin-shell">
-        <main className="admin-main">
-          <p className="muted-note">{t('admin.brand')}</p>
-        </main>
-      </div>
-    )
-  }
-
-  if (store.error) {
-    return (
-      <div className="admin-shell">
-        <main className="admin-main">
-          <p className="form-error">{publicErrorMessage(store.error, t)}</p>
-          <button className="text-btn" type="button" onClick={logout}>
-            {t('admin.logout')}
-          </button>
-        </main>
-      </div>
-    )
-  }
-
-  const selectedOrder = detailOrder?.id === detailId ? detailOrder : listedOrder
-  const selectedProduct = store.products.find((product) => product.id === detailId)
-  const selectedCategory = store.categories.find((category) => category.id === detailId)
+  const selectedOrder = detailOrder?.id === detailId ? detailOrder : null
+  const selectedNote =
+    detailOrder && detailId
+      ? {
+          order: detailOrder,
+          note: (detailOrder.staffNotes || []).find((item) => item.id === detailId),
+        }
+      : null
+  const selectedProduct = productReq.payload?.product || null
+  const selectedCategory = categoryReq.payload?.category || null
+  const settings = settingsReq.payload?.settings || { homePrice: 800, deskPrice: 600, shopOpen: true }
+  const bump = () => setReload((value) => value + 1)
 
   return (
     <div className={`admin-shell${isConfirmer ? ' is-confirmer' : ''}`}>
@@ -632,19 +603,19 @@ export default function AdminApp({ path }) {
         {saved && <p className="admin-flash">{saved}</p>}
 
         {isAdmin && section === 'accueil' && (
-          <Dashboard stats={stats} orders={store.orders} products={store.products} />
+          <Dashboard stats={stats} orders={stats.latestOrders || []} products={stats.unavailableProducts || []} />
         )}
 
         {isAdmin && section === 'limites' && <UsageBoard />}
 
-        {section === 'commandes' && !detailId && <OrdersBoard orders={store.orders} />}
+        {section === 'commandes' && !detailId && <OrdersBoard reload={reload} />}
 
         {section === 'commandes' && detailId && selectedOrder && (
           <OrderDetail
             key={selectedOrder.id}
             order={selectedOrder}
-            products={store.products}
-            settings={store.settings}
+            products={[]}
+            settings={settings}
             session={session}
             onStatus={async (status) => {
               if (!canSetStatus(selectedOrder.status, status, session.role)) return
@@ -654,6 +625,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return
                 }
+                bump()
                 flash(t('admin.statusSaved'))
               })
             }}
@@ -664,6 +636,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return false
                 }
+                bump()
                 flash(t('admin.itemsSaved'))
                 return true
               })
@@ -675,6 +648,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return
                 }
+                bump()
                 flash(t('admin.noteSaved'))
               })
             }}
@@ -686,6 +660,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return
                 }
+                bump()
                 flash(t('admin.noteDeleted'))
               })
             }}
@@ -716,11 +691,12 @@ export default function AdminApp({ path }) {
 
         {isAdmin && section === 'notes' && !detailId && (
           <NotesBoard
-            orders={store.orders}
+            reload={reload}
             onToggle={async (orderId, noteId, handled) => {
               await runBusy(t('admin.busy'), async () => {
                 const result = await setOrderNoteHandled(orderId, noteId, handled)
                 if (!result.ok) flash(result.message)
+                else bump()
               })
             }}
             onDelete={async (orderId, noteId) => {
@@ -730,18 +706,19 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return
                 }
+                bump()
                 flash(t('admin.noteDeleted'))
               })
             }}
           />
         )}
 
-        {isAdmin && section === 'notes' && detailId && selectedNote && (
+        {isAdmin && section === 'notes' && detailId && selectedNote?.note && (
           <NoteDetail
             order={detailOrder?.id === selectedNote.order.id ? detailOrder : selectedNote.order}
             note={selectedNote.note}
-            products={store.products}
-            settings={store.settings}
+            products={[]}
+            settings={settings}
             session={session}
             onStatus={async (status) => {
               if (!canSetStatus(selectedNote.order.status, status, session.role)) return
@@ -751,6 +728,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return
                 }
+                bump()
                 flash(t('admin.statusSaved'))
               })
             }}
@@ -814,7 +792,7 @@ export default function AdminApp({ path }) {
           />
         )}
 
-        {isAdmin && section === 'notes' && detailId && !selectedNote && (
+        {isAdmin && section === 'notes' && detailId && detailOrder && !selectedNote?.note && (
           <>
             <a className="admin-back" href="#/admin/notes">
               {t('admin.backNotes')}
@@ -825,7 +803,8 @@ export default function AdminApp({ path }) {
 
         {isAdmin && section === 'confirmateurs' && (
           <StaffBoard
-            staff={store.staff}
+            reload={reload}
+            onChanged={bump}
             onAdd={async (person) => {
               return runBusy(t('admin.busy'), async () => {
                 const result = await saveStaffMember(person)
@@ -833,6 +812,7 @@ export default function AdminApp({ path }) {
                   flash(result.message)
                   return false
                 }
+                bump()
                 flash(t('admin.staffSaved'))
                 return true
               })
@@ -841,28 +821,34 @@ export default function AdminApp({ path }) {
               await runBusy(t('admin.busy'), async () => {
                 const result = await saveStaffMember({ id: person.id, active: person.active === false })
                 if (!result.ok) flash(result.message)
-                else flash(t('admin.staffSaved'))
+                else {
+                  bump()
+                  flash(t('admin.staffSaved'))
+                }
               })
             }}
             onDelete={async (person) => {
               await runBusy(t('admin.busy'), async () => {
                 const result = await deleteStaffMember(person.id)
                 if (!result.ok) flash(result.message)
-                else flash(t('admin.staffSaved'))
+                else {
+                  bump()
+                  flash(t('admin.staffSaved'))
+                }
               })
             }}
           />
         )}
 
         {isAdmin && section === 'produits' && !detailId && (
-          <ProductsBoard products={store.products} categories={store.categories} />
+          <ProductsBoard reload={reload} />
         )}
 
-        {isAdmin && section === 'produits' && detailId && (
+        {isAdmin && section === 'produits' && detailId && (detailId === 'nouveau' || selectedProduct) && (
           <ProductForm
             key={detailId}
             product={detailId === 'nouveau' ? null : selectedProduct}
-            categories={store.categories}
+            categories={categoryOptionsReq.payload?.categories || []}
             onSave={async (product) => {
               const result = await saveProduct(product)
               if (!result.ok) {
@@ -895,18 +881,14 @@ export default function AdminApp({ path }) {
         )}
 
         {isAdmin && section === 'categories' && !detailId && (
-          <CategoriesBoard categories={store.categories} products={store.products} />
+          <CategoriesBoard reload={reload} />
         )}
 
-        {isAdmin && section === 'categories' && detailId && (
+        {isAdmin && section === 'categories' && detailId && (detailId === 'nouveau' || selectedCategory) && (
           <CategoryForm
             key={detailId}
             category={detailId === 'nouveau' ? null : selectedCategory}
-            productCount={
-              selectedCategory
-                ? store.products.filter((product) => product.category === selectedCategory.id).length
-                : 0
-            }
+            productCount={categoryReq.payload?.product_count || 0}
             onSave={async (category) => {
               await runBusy(t('admin.busy'), async () => {
                 const result = await saveCategory(category)
@@ -919,7 +901,7 @@ export default function AdminApp({ path }) {
               })
             }}
             onDelete={async (category) => {
-              const linked = store.products.some((product) => product.category === category.id)
+              const linked = (categoryReq.payload?.product_count || 0) > 0
               if (linked) {
                 flash(t('admin.categoryBlocked'))
                 return
@@ -935,10 +917,10 @@ export default function AdminApp({ path }) {
           />
         )}
 
-        {isAdmin && section === 'reglages' && (
+        {isAdmin && section === 'reglages' && adminSettingsReq.payload?.settings && (
           <SettingsForm
-            key={`${store.settings.homePrice}-${store.settings.deskPrice}-${store.settings.shopOpen}`}
-            settings={store.settings}
+            key={`${adminSettingsReq.payload?.settings?.homePrice}-${adminSettingsReq.payload?.settings?.deskPrice}-${adminSettingsReq.payload?.settings?.shopOpen}-${lang}`}
+            settings={adminSettingsReq.payload?.settings || { homePrice: 800, deskPrice: 600, hours: emptyI18n(), heroKicker: emptyI18n(), heroTitle: emptyI18n(), heroSeason: emptyI18n(), heroText: emptyI18n(), shopOpen: true }}
             onSave={async (settings) => {
               await runBusy(t('admin.busy'), async () => {
                 const result = await saveSettings(settings)
@@ -1083,7 +1065,7 @@ function UsageBoard() {
 
 function Dashboard({ stats, orders, products }) {
   const { t, loc, lang } = useLang()
-  const unavailable = products.filter((product) => product.available === false)
+  const unavailable = products
 
   return (
     <>
@@ -1129,7 +1111,7 @@ function Dashboard({ stats, orders, products }) {
       <div className="admin-charts">
         <section className="admin-panel">
           <h2>{t('admin.statusChart')}</h2>
-          <ChartBars items={stats.statuses} />
+          <ChartBars items={stats.statuses || []} />
         </section>
         <section className="admin-panel">
           <h2>{t('admin.deliveryModes')}</h2>
@@ -1152,7 +1134,7 @@ function Dashboard({ stats, orders, products }) {
         </section>
         <section className="admin-panel">
           <h2>{t('admin.topWilayas')}</h2>
-          <ChartBars items={stats.topWilayas} />
+          <ChartBars items={stats.topWilayas || []} />
         </section>
       </div>
 
@@ -1177,29 +1159,36 @@ function Dashboard({ stats, orders, products }) {
   )
 }
 
-function OrdersBoard({ orders }) {
+function OrdersBoard({ reload = 0 }) {
   const { t, lang } = useLang()
-  const [query, setQuery] = useState('')
-  const [status, setStatus] = useState('all')
-  const [dateRange, setDateRange] = useState('all')
-  const [wilaya, setWilaya] = useState('all')
-  const [delivery, setDelivery] = useState('all')
+  const route = useHashRoute()
+  const page = pageFromParams(route.params)
+  const query = route.params.get('q') || ''
+  const status = paramOr(route.params, 'status')
+  const dateRange = paramOr(route.params, 'date')
+  const wilaya = paramOr(route.params, 'wilaya')
+  const delivery = paramOr(route.params, 'delivery')
+  const [draft, setDraft] = useState(query)
 
   const [filtersOpen, setFiltersOpen] = useState(false)
-
-  const filtered = useMemo(
-    () =>
-      orders.filter((order) => {
-        if (!orderMatchesQuery(order, query, lang)) return false
-        if (status !== 'all' && order.status !== status) return false
-        if (!inDateRange(order, dateRange)) return false
-        if (wilaya !== 'all' && orderWilayaCode(order) !== wilaya) return false
-        if (delivery === 'home' && isDeskDelivery(order.delivery)) return false
-        if (delivery === 'desk' && !isDeskDelivery(order.delivery)) return false
-        return true
-      }),
-    [orders, query, status, dateRange, wilaya, delivery, lang],
+  const listReq = useApi(
+    'admin.orders.list',
+    { page, query, status, dateRange, wilaya, delivery },
+    [lang, reload, page, query, status, dateRange, wilaya, delivery],
   )
+  const orders = listReq.payload?.orders || []
+  const filtered = orders
+  useEffect(() => {
+    setDraft(query)
+  }, [query])
+  useEffect(() => {
+    const pageCount = listReq.payload?.page_count || 1
+    if (listReq.payload && page > pageCount) navigate(withPage('/admin/commandes', route.params, pageCount))
+  }, [listReq.payload, page, route.params])
+
+  function setFilter(patch, replace = false) {
+    writeListQuery('/admin/commandes', route.params, patch, { replace })
+  }
 
   const canClear = status !== 'all' || dateRange !== 'all' || wilaya !== 'all' || delivery !== 'all'
   const filterCount = [status, dateRange, wilaya, delivery].filter((value) => value !== 'all').length
@@ -1212,25 +1201,22 @@ function OrdersBoard({ orders }) {
   }
   const selectedWilaya = wilayas.find((item) => item.code === wilaya)
   const activeFilters = [
-    status !== 'all' && { id: 'status', label: t(`status.${status}`), onRemove: () => setStatus('all') },
-    dateRange !== 'all' && { id: 'date', label: dateLabels[dateRange], onRemove: () => setDateRange('all') },
+    status !== 'all' && { id: 'status', label: t(`status.${status}`), onRemove: () => setFilter({ status: 'all' }) },
+    dateRange !== 'all' && { id: 'date', label: dateLabels[dateRange], onRemove: () => setFilter({ date: 'all' }) },
     delivery !== 'all' && {
       id: 'delivery',
       label: delivery === 'desk' ? t('admin.deskShort') : t('admin.homeShort'),
-      onRemove: () => setDelivery('all'),
+      onRemove: () => setFilter({ delivery: 'all' }),
     },
     wilaya !== 'all' && {
       id: 'wilaya',
       label: selectedWilaya ? locationLabel(selectedWilaya, lang) : wilaya,
-      onRemove: () => setWilaya('all'),
+      onRemove: () => setFilter({ wilaya: 'all' }),
     },
   ].filter(Boolean)
 
   function clearFilters() {
-    setStatus('all')
-    setDateRange('all')
-    setWilaya('all')
-    setDelivery('all')
+    setFilter({ status: 'all', date: 'all', wilaya: 'all', delivery: 'all' })
   }
 
   return (
@@ -1242,12 +1228,15 @@ function OrdersBoard({ orders }) {
         </div>
       </div>
       <AdminToolbar
-        query={query}
-        onQuery={setQuery}
+        query={draft}
+        onQuery={(value) => {
+          setDraft(value)
+          setFilter({ q: value }, true)
+        }}
         placeholder={t('admin.searchOrders')}
         filterCount={filterCount}
         onOpenFilters={() => setFiltersOpen(true)}
-        countLabel={resultLabel(t, filtered.length)}
+        countLabel={resultLabel(t, listReq.payload?.Item_count || 0)}
       />
       <ActiveFilters items={activeFilters} />
       <FilterSheet
@@ -1260,7 +1249,7 @@ function OrdersBoard({ orders }) {
         <FilterChips
           label={t('admin.filterStatus')}
           value={status}
-          onChange={setStatus}
+          onChange={(value) => setFilter({ status: value })}
           options={[
             { id: 'all', label: t('admin.filterAll') },
             ...orderStatuses.map((item) => ({ id: item, label: t(`status.${item}`) })),
@@ -1269,7 +1258,7 @@ function OrdersBoard({ orders }) {
         <FilterChips
           label={t('admin.filterDate')}
           value={dateRange}
-          onChange={setDateRange}
+          onChange={(value) => setFilter({ date: value })}
           options={[
             { id: 'all', label: t('admin.filterAll') },
             { id: 'today', label: t('admin.dateToday') },
@@ -1281,19 +1270,24 @@ function OrdersBoard({ orders }) {
         <FilterChips
           label={t('admin.filterDelivery')}
           value={delivery}
-          onChange={setDelivery}
+          onChange={(value) => setFilter({ delivery: value })}
           options={[
             { id: 'all', label: t('admin.filterAll') },
             { id: 'home', label: t('admin.homeShort') },
             { id: 'desk', label: t('admin.deskShort') },
           ]}
         />
-        <WilayaFilter value={wilaya} onChange={setWilaya} />
+        <WilayaFilter value={wilaya} onChange={(value) => setFilter({ wilaya: value })} />
       </FilterSheet>
       <div className="admin-panel">
         <PaginatedOrders
           orders={filtered}
-          resetKey={filterKey}
+          page={listReq.payload?.page || page}
+          pageCount={listReq.payload?.page_count || 1}
+          onPage={(next) => {
+            const params = new URLSearchParams(route.params)
+            navigate(withPage('/admin/commandes', params, next))
+          }}
           emptyLabel={orders.length === 0 ? t('admin.noOrders') : t('admin.noFilterMatch')}
         />
       </div>
@@ -1301,24 +1295,30 @@ function OrdersBoard({ orders }) {
   )
 }
 
-function ProductsBoard({ products, categories }) {
+function ProductsBoard({ reload = 0 }) {
   const { t, loc, lang } = useLang()
-  const [query, setQuery] = useState('')
-  const [availability, setAvailability] = useState('all')
-  const [category, setCategory] = useState('all')
+  const route = useHashRoute()
+  const page = pageFromParams(route.params)
+  const query = route.params.get('q') || ''
+  const availability = paramOr(route.params, 'availability')
+  const category = paramOr(route.params, 'category')
+  const [draft, setDraft] = useState(query)
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const listReq = useApi('admin.products.list', { page, query, availability, category }, [lang, reload, page, query, availability, category])
+  const optionsReq = useApi('admin.categories.options', {}, [lang, reload])
+  const categories = [{ id: 'nouveautes', name: t('flag.Nouveauté') }, ...(optionsReq.payload?.categories || [])]
+  const filtered = listReq.payload?.products || []
+  useEffect(() => {
+    setDraft(query)
+  }, [query])
+  useEffect(() => {
+    const pageCount = listReq.payload?.page_count || 1
+    if (listReq.payload && page > pageCount) navigate(withPage('/admin/produits', route.params, pageCount))
+  }, [listReq.payload, page, route.params])
 
-  const filtered = useMemo(() => {
-    const needle = searchNeedle(query)
-    return products.filter((product) => {
-      if (needle && !foldText(product.name).includes(needle) && !foldText(product.blurb || '').includes(needle)) return false
-      if (availability === 'available' && product.available === false) return false
-      if (availability === 'unavailable' && product.available !== false) return false
-      if (category === 'nouveautes' && !productFlags(product).includes('Nouveauté')) return false
-      if (category !== 'all' && category !== 'nouveautes' && product.category !== category) return false
-      return true
-    })
-  }, [products, query, availability, category])
+  function setFilter(patch, replace = false) {
+    writeListQuery('/admin/produits', route.params, patch, { replace })
+  }
 
   const canClear = availability !== 'all' || category !== 'all'
   const filterCount = [availability, category].filter((value) => value !== 'all').length
@@ -1327,12 +1327,12 @@ function ProductsBoard({ products, categories }) {
     availability !== 'all' && {
       id: 'availability',
       label: availability === 'unavailable' ? t('admin.unavailable') : t('admin.available'),
-      onRemove: () => setAvailability('all'),
+      onRemove: () => setFilter({ availability: 'all' }),
     },
     category !== 'all' && {
       id: 'category',
       label: selectedCategory ? loc(selectedCategory.name) : category,
-      onRemove: () => setCategory('all'),
+      onRemove: () => setFilter({ category: 'all' }),
     },
   ].filter(Boolean)
 
@@ -1348,28 +1348,28 @@ function ProductsBoard({ products, categories }) {
         </a>
       </div>
       <AdminToolbar
-        query={query}
-        onQuery={setQuery}
+        query={draft}
+        onQuery={(value) => {
+          setDraft(value)
+          setFilter({ q: value }, true)
+        }}
         placeholder={t('admin.searchProducts')}
         filterCount={filterCount}
         onOpenFilters={() => setFiltersOpen(true)}
-        countLabel={resultLabel(t, filtered.length)}
+        countLabel={resultLabel(t, listReq.payload?.Item_count || 0)}
       />
       <ActiveFilters items={activeFilters} />
       <FilterSheet
         open={filtersOpen}
         title={t('admin.filters')}
         canClear={canClear}
-        onClear={() => {
-          setAvailability('all')
-          setCategory('all')
-        }}
+        onClear={() => setFilter({ availability: 'all', category: 'all' })}
         onClose={() => setFiltersOpen(false)}
       >
         <FilterChips
           label={t('admin.filterAvailability')}
           value={availability}
-          onChange={setAvailability}
+          onChange={(value) => setFilter({ availability: value })}
           options={[
             { id: 'all', label: t('admin.filterAll') },
             { id: 'available', label: t('admin.available') },
@@ -1379,7 +1379,7 @@ function ProductsBoard({ products, categories }) {
         <FilterChips
           label={t('admin.filterCategory')}
           value={category}
-          onChange={setCategory}
+          onChange={(value) => setFilter({ category: value })}
           options={[
             { id: 'all', label: t('admin.filterAll') },
             ...categories.map((item) => ({ id: item.id, label: loc(item.name) })),
@@ -1391,7 +1391,7 @@ function ProductsBoard({ products, categories }) {
       ) : (
         <div className="admin-product-grid">
           {filtered.map((product) => {
-            const cover = productCover(product)
+            const cover = product.image ? { image: product.image, focus: product.focus || 'center' } : productCover(product)
             return (
               <a className="admin-product" key={product.id} href={`#/admin/produits/${product.id}`}>
                 <img src={cover.image} alt="" style={{ objectPosition: cover.focus }} />
@@ -1407,20 +1407,30 @@ function ProductsBoard({ products, categories }) {
           })}
         </div>
       )}
+      <Pager
+        page={listReq.payload?.page || page}
+        pageCount={listReq.payload?.page_count || 1}
+        onPage={(next) => navigate(withPage('/admin/produits', route.params, next))}
+      />
     </>
   )
 }
 
-function CategoriesBoard({ categories, products }) {
-  const { t, loc } = useLang()
-  const [query, setQuery] = useState('')
-  const filtered = useMemo(() => {
-    const needle = searchNeedle(query)
-    if (!needle) return categories
-    return categories.filter(
-      (category) => foldText(category.name).includes(needle) || foldText(category.detail).includes(needle),
-    )
-  }, [categories, query])
+function CategoriesBoard({ reload = 0 }) {
+  const { t, loc, lang } = useLang()
+  const route = useHashRoute()
+  const page = pageFromParams(route.params)
+  const query = route.params.get('q') || ''
+  const [draft, setDraft] = useState(query)
+  const listReq = useApi('admin.categories.list', { page, query }, [lang, reload, page, query])
+  const filtered = listReq.payload?.categories || []
+  useEffect(() => {
+    setDraft(query)
+  }, [query])
+  useEffect(() => {
+    const pageCount = listReq.payload?.page_count || 1
+    if (listReq.payload && page > pageCount) navigate(withPage('/admin/categories', route.params, pageCount))
+  }, [listReq.payload, page, route.params])
 
   return (
     <>
@@ -1434,20 +1444,20 @@ function CategoriesBoard({ categories, products }) {
         </a>
       </div>
       <AdminToolbar
-        query={query}
-        onQuery={setQuery}
+        query={draft}
+        onQuery={(value) => {
+          setDraft(value)
+          writeListQuery('/admin/categories', route.params, { q: value }, { replace: true })
+        }}
         placeholder={t('admin.searchCategories')}
-        countLabel={resultLabel(t, filtered.length)}
+        countLabel={resultLabel(t, listReq.payload?.Item_count || 0)}
       />
       {filtered.length === 0 ? (
         <p className="muted-note">{t('admin.noFilterMatch')}</p>
       ) : (
         <div className="admin-category-grid">
           {filtered.map((category) => {
-            const count =
-              category.id === 'nouveautes'
-                ? products.filter((product) => productFlags(product).includes('Nouveauté')).length
-                : products.filter((product) => product.category === category.id).length
+            const count = category.product_count || 0
             return (
               <a className="admin-category" key={category.id} href={`#/admin/categories/${category.id}`}>
                 <img src={category.image} alt="" />
@@ -1461,16 +1471,21 @@ function CategoriesBoard({ categories, products }) {
           })}
         </div>
       )}
+      <Pager
+        page={listReq.payload?.page || page}
+        pageCount={listReq.payload?.page_count || 1}
+        onPage={(next) => navigate(withPage('/admin/categories', route.params, next))}
+      />
     </>
   )
 }
 
-function PaginatedOrders({ orders, resetKey = '', emptyLabel }) {
+function PaginatedOrders({ orders, resetKey = '', emptyLabel, page: serverPage, pageCount, onPage }) {
   const { t, lang } = useLang()
   const [page, setPage] = useState(1)
-  const pages = Math.max(1, Math.ceil(orders.length / ORDERS_PER_PAGE))
-  const current = Math.min(page, pages)
-  const slice = orders.slice((current - 1) * ORDERS_PER_PAGE, current * ORDERS_PER_PAGE)
+  const pages = pageCount || Math.max(1, Math.ceil(orders.length / ORDERS_PER_PAGE))
+  const current = serverPage || Math.min(page, pages)
+  const slice = serverPage ? orders : orders.slice((current - 1) * ORDERS_PER_PAGE, current * ORDERS_PER_PAGE)
   const rtl = lang === 'ar'
 
   useEffect(() => {
@@ -1493,7 +1508,7 @@ function PaginatedOrders({ orders, resetKey = '', emptyLabel }) {
             type="button"
             disabled={current <= 1}
             aria-label={t('admin.prevPage')}
-            onClick={() => setPage(current - 1)}
+            onClick={() => (onPage ? onPage(current - 1) : setPage(current - 1))}
           >
             <IconChevron direction={rtl ? 'right' : 'left'} />
           </button>
@@ -1505,7 +1520,7 @@ function PaginatedOrders({ orders, resetKey = '', emptyLabel }) {
             type="button"
             disabled={current >= pages}
             aria-label={t('admin.nextPage')}
-            onClick={() => setPage(current + 1)}
+            onClick={() => (onPage ? onPage(current + 1) : setPage(current + 1))}
           >
             <IconChevron direction={rtl ? 'left' : 'right'} />
           </button>
@@ -1667,7 +1682,31 @@ function OrderDetail({
   const [note, setNote] = useState('')
   const [pendingNote, setPendingNote] = useState(null)
 
-  const liveTotals = orderMath(editing ? draft : order.items, products, order, settings)
+  const [matches, setMatches] = useState([])
+  const [lineProducts, setLineProducts] = useState(products)
+  useEffect(() => {
+    const ids = [...new Set((order.items || []).map((item) => item.productId).filter(Boolean))]
+    if (!ids.length) return undefined
+    let cancelled = false
+    callApi('shop.cart', { productIds: ids }).then((result) => {
+      if (!cancelled && result.ok) setLineProducts(result.payload?.products || [])
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [order.id, lang])
+  useEffect(() => {
+    if (!searchOpen && !editing) return undefined
+    let cancelled = false
+    callApi('admin.products.search', { query }).then((result) => {
+      if (!cancelled && result.ok) setMatches(result.payload?.products || [])
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [query, searchOpen, editing, lang])
+  const editProducts = [...lineProducts, ...matches.filter((product) => !lineProducts.some((item) => item.id === product.id))]
+  const liveTotals = orderMath(editing ? draft : order.items, editProducts, order, settings)
   const storedSubtotal = order.subtotal ?? order.items.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0)
   const totals = editing
     ? liveTotals
@@ -1678,15 +1717,6 @@ function OrderDetail({
         total: order.total,
       }
   const pieceCount = (editing ? draft : order.items).reduce((sum, item) => sum + Number(item.qty || 0), 0)
-  const matches = useMemo(() => {
-    const needle = searchNeedle(query)
-    return products
-      .filter((product) => {
-        if (!needle) return true
-        return foldText(`${foldText(product.name)} ${foldText(product.blurb || '')} ${product.category}`).includes(needle)
-      })
-      .slice(0, 8)
-  }, [products, query])
 
   function startEdit() {
     setDraft(order.items.map((item) => ({ ...item })))
@@ -1742,7 +1772,7 @@ function OrderDetail({
       setError(t('admin.needItem'))
       return
     }
-    const nextTotals = orderMath(draft, products, order, settings)
+    const nextTotals = orderMath(draft, editProducts, order, settings)
     const saved = await onSaveItems({
       ...order,
       items: draft,
@@ -1821,7 +1851,7 @@ function OrderDetail({
           </div>
           <div className="order-lines">
             {(editing ? draft : order.items).map((item, index) => {
-              const product = findOrderProduct(products, item)
+              const product = findOrderProduct(editProducts, item)
               const color = findOrderColor(product, item)
               const cover = product ? productCover(product, color?.id) : null
               return (
@@ -1910,7 +1940,7 @@ function OrderDetail({
 
           <div className="order-edit-list">
             {draft.map((item, index) => {
-              const product = findOrderProduct(products, item)
+              const product = findOrderProduct(editProducts, item)
               const color = findOrderColor(product, item)
               const cover = product ? productCover(product, color?.id) : null
               const sizes = product?.sizes?.length ? product.sizes : [item.size]
@@ -2890,62 +2920,51 @@ function NoteDetail({
   )
 }
 
-function NotesBoard({ orders, onToggle, onDelete }) {
+function NotesBoard({ reload = 0, onToggle, onDelete }) {
   const { t, lang } = useLang()
-  const [query, setQuery] = useState('')
-  const [author, setAuthor] = useState('all')
-  const [handled, setHandled] = useState('all')
+  const route = useHashRoute()
+  const page = pageFromParams(route.params)
+  const query = route.params.get('q') || ''
+  const author = paramOr(route.params, 'author')
+  const handled = paramOr(route.params, 'handled')
+  const [draft, setDraft] = useState(query)
   const [pendingDelete, setPendingDelete] = useState(null)
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const notes = orders
-    .flatMap((order) =>
-      (order.staffNotes || []).map((note) => ({
-        ...note,
-        orderId: order.id,
-        customer: order.customer,
-        phone: order.phone,
-      })),
-    )
-    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+  const listReq = useApi('admin.notes.list', { page, query, author, handled }, [lang, reload, page, query, author, handled])
+  const notes = listReq.payload?.notes || []
+  useEffect(() => {
+    setDraft(query)
+  }, [query])
+  useEffect(() => {
+    const pageCount = listReq.payload?.page_count || 1
+    if (listReq.payload && page > pageCount) navigate(withPage('/admin/notes', route.params, pageCount))
+  }, [listReq.payload, page, route.params])
+
+  function setFilter(patch, replace = false) {
+    writeListQuery('/admin/notes', route.params, patch, { replace })
+  }
 
   const authorOptions = useMemo(() => {
-    const map = new Map()
-    notes.forEach((note) => {
-      const id = String(note.authorId || note.authorName || '')
-      if (!id || map.has(id)) return
-      map.set(id, note.authorName || id)
-    })
+    const authors = listReq.payload?.authors || []
     return [
       { id: 'all', label: t('admin.filterAll') },
-      ...[...map.entries()]
-        .sort((left, right) => left[1].localeCompare(right[1], lang))
-        .map(([id, label]) => ({ id, label })),
+      ...authors
+        .map((item) => ({ id: item.id, label: item.name || item.id }))
+        .sort((left, right) => left.label.localeCompare(right.label, lang)),
     ]
-  }, [notes, lang, t])
+  }, [listReq.payload, lang, t])
 
-  const filtered = useMemo(() => {
-    const needle = searchNeedle(query)
-    const phoneNeedle = digitsOnly(query)
-    return notes.filter((note) => {
-      if (author !== 'all' && String(note.authorId || note.authorName || '') !== author) return false
-      if (handled === 'open' && note.handled) return false
-      if (handled === 'done' && !note.handled) return false
-      if (!needle) return true
-      if (phoneNeedle.length >= 2 && digitsOnly(note.phone).includes(phoneNeedle)) return true
-      const hay = foldText([note.text, note.authorName, note.orderId, note.customer, note.phone].join(' '))
-      return hay.includes(needle)
-    })
-  }, [notes, query, author, handled])
+  const filtered = notes
 
   const canClear = author !== 'all' || handled !== 'all'
   const filterCount = [author, handled].filter((value) => value !== 'all').length
   const selectedAuthor = authorOptions.find((option) => option.id === author)
   const activeFilters = [
-    author !== 'all' && { id: 'author', label: selectedAuthor?.label || author, onRemove: () => setAuthor('all') },
+    author !== 'all' && { id: 'author', label: selectedAuthor?.label || author, onRemove: () => setFilter({ author: 'all' }) },
     handled !== 'all' && {
       id: 'handled',
       label: handled === 'done' ? t('admin.notesHandled') : t('admin.notesOpen'),
-      onRemove: () => setHandled('all'),
+      onRemove: () => setFilter({ handled: 'all' }),
     },
   ].filter(Boolean)
 
@@ -2959,29 +2978,29 @@ function NotesBoard({ orders, onToggle, onDelete }) {
       </div>
       <p className="admin-guide">{t('admin.notesGuide')}</p>
       <AdminToolbar
-        query={query}
-        onQuery={setQuery}
+        query={draft}
+        onQuery={(value) => {
+          setDraft(value)
+          setFilter({ q: value }, true)
+        }}
         placeholder={t('admin.searchNotes')}
         filterCount={filterCount}
         onOpenFilters={() => setFiltersOpen(true)}
-        countLabel={resultLabel(t, filtered.length)}
+        countLabel={resultLabel(t, listReq.payload?.Item_count || 0)}
       />
       <ActiveFilters items={activeFilters} />
       <FilterSheet
         open={filtersOpen}
         title={t('admin.filters')}
         canClear={canClear}
-        onClear={() => {
-          setAuthor('all')
-          setHandled('all')
-        }}
+        onClear={() => setFilter({ author: 'all', handled: 'all' })}
         onClose={() => setFiltersOpen(false)}
       >
-        <FilterChips label={t('admin.filterAuthor')} value={author} onChange={setAuthor} options={authorOptions} />
+        <FilterChips label={t('admin.filterAuthor')} value={author} onChange={(value) => setFilter({ author: value })} options={authorOptions} />
         <FilterChips
           label={t('admin.filterHandled')}
           value={handled}
-          onChange={setHandled}
+          onChange={(value) => setFilter({ handled: value })}
           options={[
             { id: 'all', label: t('admin.filterAll') },
             { id: 'open', label: t('admin.notesOpen') },
@@ -3003,7 +3022,7 @@ function NotesBoard({ orders, onToggle, onDelete }) {
               {note.orderId} · {note.customer}
             </p>
             <div className="note-actions">
-              <a className="btn btn-dark order-open-btn" href={`#/admin/notes/${note.id}`}>
+              <a className="btn btn-dark order-open-btn" href={`#/admin/notes/${note.id}?commande=${note.orderId}`}>
                 {t('admin.open')}
               </a>
               <button className="btn btn-soft" type="button" onClick={() => onToggle(note.orderId, note.id, !note.handled)}>
@@ -3028,27 +3047,40 @@ function NotesBoard({ orders, onToggle, onDelete }) {
         }}
         onCancel={() => setPendingDelete(null)}
       />
+      <Pager
+        page={listReq.payload?.page || page}
+        pageCount={listReq.payload?.page_count || 1}
+        onPage={(next) => navigate(withPage('/admin/notes', route.params, next))}
+      />
     </>
   )
 }
 
-function StaffBoard({ staff, onAdd, onToggle, onDelete }) {
-  const { t } = useLang()
+function StaffBoard({ reload = 0, onChanged, onAdd, onToggle, onDelete }) {
+  const { t, lang } = useLang()
+  const route = useHashRoute()
+  const page = pageFromParams(route.params)
+  const query = route.params.get('q') || ''
+  const status = paramOr(route.params, 'status')
+  const [draft, setDraft] = useState(query)
+  const listReq = useApi('admin.staff.list', { page, query, status }, [lang, reload, page, query, status])
+  const staff = listReq.payload?.staff || []
+  useEffect(() => {
+    setDraft(query)
+  }, [query])
+  useEffect(() => {
+    const pageCount = listReq.payload?.page_count || 1
+    if (listReq.payload && page > pageCount) navigate(withPage('/admin/confirmateurs', route.params, pageCount))
+  }, [listReq.payload, page, route.params])
   const [form, setForm] = useState({ name: '', username: '', password: '' })
   const [error, setError] = useState('')
   const [pendingDelete, setPendingDelete] = useState(null)
-  const [query, setQuery] = useState('')
-  const [status, setStatus] = useState('all')
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const filtered = useMemo(() => {
-    const needle = searchNeedle(query)
-    return staff.filter((person) => {
-      if (status === 'on' && person.active === false) return false
-      if (status === 'off' && person.active !== false) return false
-      if (!needle) return true
-      return foldText([person.name, person.username].join(' ')).includes(needle)
-    })
-  }, [staff, query, status])
+  const filtered = staff
+
+  function setFilter(patch, replace = false) {
+    writeListQuery('/admin/confirmateurs', route.params, patch, { replace })
+  }
 
   async function addPerson(event) {
     event.preventDefault()
@@ -3111,12 +3143,15 @@ function StaffBoard({ staff, onAdd, onToggle, onDelete }) {
       </form>
 
       <AdminToolbar
-        query={query}
-        onQuery={setQuery}
+        query={draft}
+        onQuery={(value) => {
+          setDraft(value)
+          setFilter({ q: value }, true)
+        }}
         placeholder={t('admin.searchStaff')}
         filterCount={status !== 'all' ? 1 : 0}
         onOpenFilters={() => setFiltersOpen(true)}
-        countLabel={resultLabel(t, filtered.length)}
+        countLabel={resultLabel(t, listReq.payload?.Item_count || 0)}
       />
       <ActiveFilters
         items={
@@ -3125,7 +3160,7 @@ function StaffBoard({ staff, onAdd, onToggle, onDelete }) {
                 {
                   id: 'status',
                   label: status === 'off' ? t('admin.staffOff') : t('admin.staffOn'),
-                  onRemove: () => setStatus('all'),
+                  onRemove: () => setFilter({ status: 'all' }),
                 },
               ]
             : []
@@ -3135,13 +3170,13 @@ function StaffBoard({ staff, onAdd, onToggle, onDelete }) {
         open={filtersOpen}
         title={t('admin.filters')}
         canClear={status !== 'all'}
-        onClear={() => setStatus('all')}
+        onClear={() => setFilter({ status: 'all' })}
         onClose={() => setFiltersOpen(false)}
       >
         <FilterChips
           label={t('admin.filterStaff')}
           value={status}
-          onChange={setStatus}
+          onChange={(value) => setFilter({ status: value })}
           options={[
             { id: 'all', label: t('admin.filterAll') },
             { id: 'on', label: t('admin.staffOn') },
@@ -3184,6 +3219,11 @@ function StaffBoard({ staff, onAdd, onToggle, onDelete }) {
           setPendingDelete(null)
         }}
         onCancel={() => setPendingDelete(null)}
+      />
+      <Pager
+        page={listReq.payload?.page || page}
+        pageCount={listReq.payload?.page_count || 1}
+        onPage={(next) => navigate(withPage('/admin/confirmateurs', route.params, next))}
       />
     </>
   )

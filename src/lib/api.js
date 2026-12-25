@@ -1,4 +1,5 @@
 import { readEnvelope } from './envelope.js'
+import { readLang } from './i18n.js'
 
 const SESSION_KEY = 'dido-admin'
 
@@ -46,7 +47,7 @@ export async function callApi(action, body = {}, token = readStaffToken()) {
     response = await fetch(`${baseUrl.replace(/\/$/, '')}/functions/v1/api`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ action, ...body }),
+      body: JSON.stringify({ ...body, action, lang: body.lang || readLang() }),
     })
   } catch {
     return { ok: false, code: 5000, message: 'Network error', payload: {} }

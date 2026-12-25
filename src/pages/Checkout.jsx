@@ -105,7 +105,7 @@ export default function Checkout({
     }
 
     const order = {
-      id: nextOrderId(orders),
+      id: nextOrderId(orders || []),
       customer: form.name.trim(),
       phone: normalizeDzPhone(form.phone),
       wilayaCode: wilaya.code,

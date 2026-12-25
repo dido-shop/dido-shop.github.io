@@ -91,6 +91,7 @@ export function IconFacebook() {
       <path
         d="M14.2 8.2h2.3V5h-2.3c-2.5 0-4.2 1.7-4.2 4.3V11H8v3.2h2v6.3h3.3v-6.3h2.5l.5-3.2h-3V9.5c0-.8.4-1.3 1.4-1.3Z"
         fill="currentColor"
+        transform="translate(-0.15 -1.55)"
       />
     </svg>
   )

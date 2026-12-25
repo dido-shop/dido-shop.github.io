@@ -896,14 +896,19 @@ button {
   font: inherit;
 }
 
-.footer-social {
-  display: inline-grid;
+.footer-grid .footer-social {
+  display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
   margin-top: 10px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 50%;
+  line-height: 0;
+}
+
+.footer-social svg {
+  display: block;
 }
 
 .footer-bottom {

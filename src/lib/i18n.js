@@ -153,11 +153,37 @@ export function LangProvider({ children }) {
     syncLangUrl(lang)
   }, [lang])
 
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const fromUrl = langFromLocation()
+      if (!fromUrl) return
+      setLangState((current) => {
+        if (current === fromUrl) return current
+        applyLang(fromUrl)
+        localStorage.setItem(LANG_KEY, fromUrl)
+        return fromUrl
+      })
+    }
+    window.addEventListener('popstate', syncFromUrl)
+    window.addEventListener('pageshow', syncFromUrl)
+    window.addEventListener('hashchange', syncFromUrl)
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl)
+      window.removeEventListener('pageshow', syncFromUrl)
+      window.removeEventListener('hashchange', syncFromUrl)
+    }
+  }, [])
+
   const value = useMemo(
     () => ({
       lang,
       dir: lang === 'ar' ? 'rtl' : 'ltr',
-      setLang: (next) => setLangState(applyLang(next)),
+      setLang: (next) => {
+        const applied = applyLang(next)
+        localStorage.setItem(LANG_KEY, applied)
+        syncLangUrl(applied)
+        setLangState(applied)
+      },
       t: (key, vars) => translate(lang, key, vars),
       loc: (entry) => loc(entry, lang),
     }),

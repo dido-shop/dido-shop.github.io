@@ -10,13 +10,29 @@ export function parseHash() {
   }
 }
 
+function hashTarget(to) {
+  return to.startsWith('#') ? to : `#${to.startsWith('/') ? to : `/${to}`}`
+}
+
 export function navigate(to) {
-  const next = to.startsWith('#') ? to : `#${to.startsWith('/') ? to : `/${to}`}`
+  const next = hashTarget(to)
   if (window.location.hash === next) {
     window.dispatchEvent(new HashChangeEvent('hashchange'))
     return
   }
   window.location.hash = next
+}
+
+export function replaceRoute(to) {
+  const next = hashTarget(to)
+  if (window.location.hash === next) {
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    return
+  }
+  const url = new URL(window.location.href)
+  url.hash = next
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+  window.dispatchEvent(new HashChangeEvent('hashchange'))
 }
 
 export function useHashRoute() {
@@ -28,8 +44,14 @@ export function useHashRoute() {
       window.scrollTo({ top: 0, behavior: 'instant' })
     }
     window.addEventListener('hashchange', onChange)
+    window.addEventListener('popstate', onChange)
+    window.addEventListener('pageshow', onChange)
     if (!window.location.hash) window.location.hash = '#/'
-    return () => window.removeEventListener('hashchange', onChange)
+    return () => {
+      window.removeEventListener('hashchange', onChange)
+      window.removeEventListener('popstate', onChange)
+      window.removeEventListener('pageshow', onChange)
+    }
   }, [])
 
   return route

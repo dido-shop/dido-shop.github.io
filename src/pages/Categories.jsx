@@ -1,9 +1,15 @@
-import { shopCategories, shopImageSrc } from '../data/catalog.js'
+import { shopImageSrc } from '../data/catalog.js'
+import Pager from '../components/Pager.jsx'
+import { navigate } from '../lib/route.js'
+import { withPage } from '../lib/useApi.js'
+import { useEffect } from 'react'
 import { useLang } from '../lib/i18n.js'
 
-export default function Categories({ categories, products = [] }) {
+export default function Categories({ categories, page = 1, pageCount = 1 }) {
   const { t, loc } = useLang()
-  const listed = shopCategories(categories, products)
+  useEffect(() => {
+    if (pageCount > 0 && page > pageCount) navigate(withPage('/categories', new URLSearchParams(), pageCount))
+  }, [page, pageCount])
   return (
     <main className="page">
       <section className="page-hero">
@@ -15,8 +21,8 @@ export default function Categories({ categories, products = [] }) {
       </section>
       <section className="section">
         <div className="wrap category-grid">
-          {listed.length === 0 && <p className="empty-note">{t('cats.empty')}</p>}
-          {listed.map((category) => (
+          {categories.length === 0 && <p className="empty-note">{t('cats.empty')}</p>}
+          {categories.map((category) => (
             <a className="category-card" href={`#/boutique?categorie=${category.id}`} key={category.id}>
               <img src={shopImageSrc(category.image, 640)} alt={loc(category.name)} loading="lazy" decoding="async" />
               <div className="category-body">
@@ -26,6 +32,9 @@ export default function Categories({ categories, products = [] }) {
               </div>
             </a>
           ))}
+        </div>
+        <div className="wrap">
+          <Pager page={page} pageCount={pageCount} onPage={(next) => navigate(withPage('/categories', new URLSearchParams(), next))} />
         </div>
       </section>
     </main>

@@ -1,10 +1,15 @@
-import { filterProducts, shopCategories } from '../data/catalog.js'
 import ProductCard from '../components/ProductCard.jsx'
+import Pager from '../components/Pager.jsx'
+import { navigate } from '../lib/route.js'
+import { withPage } from '../lib/useApi.js'
+import { useEffect } from 'react'
 import { useLang } from '../lib/i18n.js'
 
 export default function Boutique({
   categoryId,
-  categories,
+  categories = [],
+  page = 1,
+  pageCount = 1,
   products,
   cart,
   shopOpen = true,
@@ -14,11 +19,19 @@ export default function Boutique({
   onOpenCart,
 }) {
   const { t, loc } = useLang()
-  const filters = [{ id: 'tous', name: t('shop.all') }, ...shopCategories(categories, products)]
+  const filters = [{ id: 'tous', name: t('shop.all') }, ...categories]
   const active = categoryId || 'tous'
-  const items = filterProducts(products, active)
+  const items = products
   const current = filters.find((filter) => filter.id === active)
-  const currentName = current?.id === 'tous' || !current ? t('shop.allTitle') : loc(current.name)
+  const currentName = !current || current.id === 'tous' ? t('shop.allTitle') : loc(current.name)
+
+  useEffect(() => {
+    if (pageCount > 0 && page > pageCount) {
+      const params = new URLSearchParams()
+      if (active !== 'tous') params.set('categorie', active)
+      navigate(withPage('/boutique', params, pageCount))
+    }
+  }, [page, pageCount, active])
 
   return (
     <main className="page">
@@ -62,6 +75,15 @@ export default function Boutique({
               ))}
             </div>
           )}
+          <Pager
+            page={page}
+            pageCount={pageCount}
+            onPage={(next) => {
+              const params = new URLSearchParams()
+              if (active !== 'tous') params.set('categorie', active)
+              navigate(withPage('/boutique', params, next))
+            }}
+          />
         </div>
       </section>
     </main>
