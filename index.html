@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/webp" href="./logo.webp" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Dido Shop — mode femme, pulls, hoodies et vestes. Livraison partout en Algérie, paiement à la livraison." />
+    <meta name="robots" content="index, follow" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Dido Shop" />
+    <meta property="og:title" content="Dido Shop — Mode femme" />
+    <meta property="og:description" content="Dido Shop — mode femme, pulls, hoodies et vestes. Livraison partout en Algérie, paiement à la livraison." />
+    <meta property="og:url" content="https://dido-shop.github.io/didoshop/" />
+    <meta property="og:image" content="https://dido-shop.github.io/didoshop/collection-banner.webp" />
+    <meta property="og:locale" content="fr_FR" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Dido Shop — Mode femme" />
+    <meta name="twitter:description" content="Dido Shop — mode femme, pulls, hoodies et vestes. Livraison partout en Algérie, paiement à la livraison." />
+    <meta name="twitter:image" content="https://dido-shop.github.io/didoshop/collection-banner.webp" />
+    <link rel="canonical" href="https://dido-shop.github.io/didoshop/" />
+    <title>Dido Shop — Mode femme</title>
+    <script>
+      try {
+        var langs = ['fr', 'en', 'ar']
+        var params = new URLSearchParams(location.search)
+        var hash = (location.hash || '').replace(/^#/, '')
+        var hashQuery = hash.indexOf('?') >= 0 ? hash.slice(hash.indexOf('?') + 1) : ''
+        var fromUrl = params.get('lang') || new URLSearchParams(hashQuery).get('lang')
+        var stored = localStorage.getItem('dido-lang')
+        var lang = langs.indexOf(fromUrl) >= 0 ? fromUrl : langs.indexOf(stored) >= 0 ? stored : 'fr'
+        document.documentElement.lang = lang
+        document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr'
+        if (lang === 'ar') document.documentElement.classList.add('is-rtl')
+        window.__didoLang = lang
+      } catch (error) {}
+    </script>
+    <style>
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        display: grid;
+        place-items: center;
+        background: #fffaf8;
+        color: #1d1614;
+        font-family: Outfit, "Segoe UI", sans-serif;
+      }
+      html[dir="rtl"] #boot-splash {
+        font-family: "Noto Sans Arabic", Outfit, "Segoe UI", sans-serif;
+      }
+      #boot-splash .boot-mark {
+        display: grid;
+        justify-items: center;
+        gap: 8px;
+        text-align: center;
+      }
+      #boot-splash img {
+        width: 72px;
+        height: 72px;
+        object-fit: contain;
+      }
+      #boot-splash .boot-name {
+        margin: 6px 0 0;
+        font-family: "Cormorant Garamond", Georgia, serif;
+        font-size: 2.2rem;
+        font-weight: 600;
+      }
+      html[dir="rtl"] #boot-splash .boot-name {
+        font-family: "Noto Naskh Arabic", "Cormorant Garamond", Georgia, serif;
+      }
+      #boot-splash .boot-kicker,
+      #boot-splash .boot-label {
+        margin: 0;
+        color: #9d5562;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        font-size: 0.72rem;
+      }
+      html[dir="rtl"] #boot-splash .boot-kicker,
+      html[dir="rtl"] #boot-splash .boot-label {
+        letter-spacing: 0.04em;
+        text-transform: none;
+      }
+      #boot-splash .boot-bar {
+        width: 132px;
+        height: 2px;
+        margin-top: 10px;
+        overflow: hidden;
+        background: #ead9d3;
+      }
+      #boot-splash .boot-bar span {
+        display: block;
+        width: 42%;
+        height: 100%;
+        background: #c97884;
+      }
+    </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&family=Noto+Naskh+Arabic:wght@500;600;700&family=Noto+Sans+Arabic:wght@400;500;600&family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <div id="boot-splash" role="status" aria-label="Chargement de la boutique">
+      <div class="boot-mark">
+        <img src="./logo.webp" alt="" />
+        <p class="boot-name">Dido Shop</p>
+        <p class="boot-kicker">Mode femme</p>
+        <span class="boot-bar" aria-hidden="true"><span></span></span>
+        <p class="boot-label">Chargement</p>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var copy = {
+          fr: { kicker: 'Mode femme', loading: 'Chargement', aria: 'Chargement de la boutique' },
+          en: { kicker: 'Women’s fashion', loading: 'Loading', aria: 'Loading the shop' },
+          ar: { kicker: 'أزياء نسائية', loading: 'جارٍ التحميل', aria: 'جارٍ تحميل المتجر' }
+        }
+        var lang = window.__didoLang || 'fr'
+        var text = copy[lang] || copy.fr
+        var splash = document.getElementById('boot-splash')
+        if (!splash) return
+        splash.setAttribute('aria-label', text.aria)
+        splash.querySelector('.boot-kicker').textContent = text.kicker
+        splash.querySelector('.boot-label').textContent = text.loading
+      })()
+    </script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
