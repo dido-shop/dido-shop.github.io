@@ -37,7 +37,9 @@ export function dismissGuide() {
 export async function registerPushWorker() {
   if (!('serviceWorker' in navigator)) return null
   const url = new URL('./sw.js', window.location.href)
-  return navigator.serviceWorker.register(url)
+  const registration = await navigator.serviceWorker.register(url, { updateViaCache: 'none' })
+  registration.update().catch(() => {})
+  return registration
 }
 
 function urlBase64ToUint8Array(value) {
@@ -69,7 +71,8 @@ export async function subscribeStaffPush() {
   const registration = (await registerPushWorker()) || (await navigator.serviceWorker.ready)
   await navigator.serviceWorker.ready
   let subscription = await registration.pushManager.getSubscription()
-  if (subscription && !sameApplicationServerKey(subscription, publicKey)) {
+  const staleKey = subscription && !sameApplicationServerKey(subscription, publicKey)
+  if (subscription && (isIos() || staleKey)) {
     await subscription.unsubscribe()
     subscription = null
   }

@@ -6,6 +6,21 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim())
 })
 
+self.addEventListener('fetch', (event) => {
+  const request = event.request
+  if (request.method !== 'GET') return
+  const url = new URL(request.url)
+  if (url.origin !== self.location.origin) return
+  const fresh =
+    request.mode === 'navigate' ||
+    request.destination === 'script' ||
+    request.destination === 'worker' ||
+    url.pathname.endsWith('.html') ||
+    url.pathname.endsWith('/sw.js')
+  if (!fresh) return
+  event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => fetch(request)))
+})
+
 self.addEventListener('push', (event) => {
   let payload = {}
   try {
