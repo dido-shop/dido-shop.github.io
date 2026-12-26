@@ -47,6 +47,15 @@ function urlBase64ToUint8Array(value) {
   return Uint8Array.from(raw, (char) => char.charCodeAt(0))
 }
 
+function sameApplicationServerKey(subscription, publicKey) {
+  const current = subscription?.options?.applicationServerKey
+  if (!current) return false
+  const left = new Uint8Array(current)
+  const right = urlBase64ToUint8Array(publicKey)
+  if (left.length !== right.length) return false
+  return left.every((byte, index) => byte === right[index])
+}
+
 export async function subscribeStaffPush() {
   if (!pushSupported()) return { ok: false, reason: 'unsupported' }
   if (isIos() && !isStandalone()) return { ok: false, reason: 'ios-home' }
@@ -59,13 +68,17 @@ export async function subscribeStaffPush() {
 
   const registration = (await registerPushWorker()) || (await navigator.serviceWorker.ready)
   await navigator.serviceWorker.ready
-  const existing = await registration.pushManager.getSubscription()
-  const subscription =
-    existing ||
-    (await registration.pushManager.subscribe({
+  let subscription = await registration.pushManager.getSubscription()
+  if (subscription && !sameApplicationServerKey(subscription, publicKey)) {
+    await subscription.unsubscribe()
+    subscription = null
+  }
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(publicKey),
-    }))
+    })
+  }
 
   const saved = await callApi('admin.push.subscribe', subscription.toJSON())
   if (!saved.ok) return { ok: false, reason: saved.message || 'save-failed' }
