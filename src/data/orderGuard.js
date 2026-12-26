@@ -1,6 +1,5 @@
 export const MAX_LINE_QTY = 10
 export const MAX_ORDER_PIECES = 24
-export const MAX_NOTE = 400
 
 export function cleanCustomerName(value) {
   return String(value || '')

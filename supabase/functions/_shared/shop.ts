@@ -10,7 +10,6 @@ import {
   honeypotFilled,
   MAX_LINE_QTY,
   MAX_ORDER_PIECES,
-  noteError,
   orderAbuseError,
   readRequestMeta,
 } from './guard.ts'
@@ -145,8 +144,6 @@ export async function handleShop(action: string, body: Json, supabaseAdmin: Supa
         return await shopSettings(supabaseAdmin, lang)
       case 'shop.order.create':
         return await shopOrderCreate(payload, supabaseAdmin, req)
-      case 'shop.order.receipt':
-        return await shopOrderReceipt(payload, supabaseAdmin, lang)
       default:
         return fail(CODES.notFound, 'Unknown action', 404)
     }
@@ -337,9 +334,6 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin, req: Re
 
   const subtotal = lines.reduce((sum, line) => sum + line.price * line.qty, 0)
   const packages = packageCount(lines)
-  const note = String(body.note ?? '').trim()
-  const noteProblem = noteError(note)
-  if (noteProblem) return fail(CODES.validation, noteProblem)
   const createdAt = new Date()
 
   const historyAt = createdAt.toISOString()
@@ -350,7 +344,6 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin, req: Re
     p_wilaya: cleanName(wilaya.fr),
     p_commune: cleanName(commune.fr),
     p_delivery: delivery,
-    p_note: note,
     p_subtotal: subtotal,
     p_packages: packages,
     p_delivery_price: 0,
@@ -381,8 +374,8 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin, req: Re
       body: `${customer} · ${wilaya.fr}`,
       url: `./#/admin/commandes/${orderId}`,
     })
-  } catch {
-    /* order is already saved */
+  } catch (error) {
+    console.error('order push failed', error instanceof Error ? error.message : 'unknown error')
   }
 
   return ok({
@@ -398,55 +391,6 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin, req: Re
       price: line.price,
     })),
   })
-}
-
-async function shopOrderReceipt(body: Json, supabaseAdmin: SupabaseAdmin, lang: Lang) {
-  const id = String(body.id ?? '').trim()
-  const phone = normalizeDzPhone(body.phone)
-  if (!id || !isDzPhone(phone)) return fail(CODES.validation, 'Order id and phone are required')
-
-  const { data, error } = await supabaseAdmin.from('orders').select('*').eq('id', id).maybeSingle()
-  if (error) throw new Error(error.message || 'Could not load order')
-  if (!data || normalizeDzPhone(data.phone) !== phone) return fail(CODES.notFound, 'Order not found', 404)
-
-  const { data: items, error: itemError } = await supabaseAdmin
-    .from('order_items')
-    .select('*')
-    .eq('order_id', id)
-    .order('sort_order', { ascending: true })
-  if (itemError) throw new Error(itemError.message || 'Could not load order items')
-
-  const wilaya = resolveWilaya(data.wilaya_code || data.wilaya)
-  const commune = resolveCommune(String(data.wilaya_code || ''), String(data.commune || ''))
-  return ok({
-    order: confirmationOrder({
-      id: data.id,
-      customer: data.customer,
-      phone: data.phone,
-      wilayaCode: data.wilaya_code || '',
-      wilaya: wilaya ? localize(wilaya, lang) : data.wilaya,
-      commune: commune ? localize(commune, lang) : data.commune,
-      delivery: data.delivery,
-      note: data.note || '',
-      items: ((items || []) as Array<Record<string, unknown>>).map((item) => ({
-        productId: String(item.product_id || ''),
-        colorId: String(item.color_id || ''),
-        name: localize(item.name, lang),
-        size: String(item.size || ''),
-        color: localize(item.color, lang),
-        qty: Number(item.qty || 0),
-        price: Number(item.price || 0),
-      })),
-      subtotal: Number(data.subtotal || 0),
-      packages: Number(data.packages || 1),
-      status: data.status,
-      date: data.created_at ? dateIsoFrom(new Date(data.created_at)) : '',
-    }),
-  })
-}
-
-function confirmationOrder(order: Record<string, unknown>) {
-  return order
 }
 
 async function loadSettings(supabaseAdmin: SupabaseAdmin): Promise<ShopSettings | null> {

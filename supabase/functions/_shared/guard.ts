@@ -12,7 +12,6 @@ export type RequestMeta = {
 }
 
 const MAX_NAME = 80
-const MAX_NOTE = 400
 export const MAX_LINE_QTY = 10
 export const MAX_ORDER_PIECES = 24
 
@@ -42,11 +41,6 @@ export function customerNameError(name: string) {
   if ((name.match(/\d/g) || []).length > 4) return 'Invalid customer name'
   if (/(.)\1{5,}/u.test(name)) return 'Invalid customer name'
   if (/https?:|www\./i.test(name)) return 'Invalid customer name'
-  return ''
-}
-
-export function noteError(note: string) {
-  if (note.length > MAX_NOTE) return 'Note is too long'
   return ''
 }
 

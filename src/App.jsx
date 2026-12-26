@@ -13,7 +13,6 @@ import Checkout from './pages/Checkout.jsx'
 import OrderResult from './pages/OrderResult.jsx'
 import Help from './pages/Help.jsx'
 import NotFound from './pages/NotFound.jsx'
-import OrderLookup from './pages/OrderLookup.jsx'
 import AdminApp from './admin/AdminApp.jsx'
 import { ShopPageSkeleton } from './components/Skeleton.jsx'
 import { useHashRoute } from './lib/route.js'
@@ -137,7 +136,6 @@ function pageMeta(path, params, products, categories, t, loc) {
   if (path === '/commande') return { title: t('title.checkout'), description: t('desc.checkout') }
   if (path === '/panier') return { title: t('title.checkout'), description: t('desc.cart') }
   if (path === '/commande/confirmation') return { title: t('title.confirm'), description: t('desc.confirm') }
-  if (path === '/commande/suivi') return { title: t('title.named', { name: t('lookup.title') }), description: t('lookup.intro') }
   if (path === '/boutique') {
     const categoryId = params.get('categorie')
     const category = (categories || []).find((item) => item.id === categoryId)
@@ -676,7 +674,7 @@ export default function App() {
   } else if (pagePath === '/commande/confirmation') {
     page = <OrderResult order={lastOrder} />
   } else if (pagePath === '/commande/suivi') {
-    page = <OrderLookup />
+    page = <NotFound />
   } else if (pagePath.startsWith('/aide/')) {
     page = <Help page={pagePath.split('/')[2]} settings={settings} />
   } else if (pagePath !== '/' && pagePath !== '') {

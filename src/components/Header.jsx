@@ -127,8 +127,8 @@ export default function Header({ cartCount, cartPulse, onOpenCart }) {
           <span>{t('top.shipping')}</span>
           <span>{t('top.cod')}</span>
           <span>{t('top.returns')}</span>
-          <a href={shopContact.facebook} target="_blank" rel="noreferrer">
-            {t('help.facebook')}
+          <a href={shopContact.instagram} target="_blank" rel="noreferrer">
+            {t('help.instagram')}
           </a>
         </div>
       </div>

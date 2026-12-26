@@ -1,4 +1,4 @@
-import { CODES, fail, ok, pagePayload } from './envelope.ts'
+import { CODES, fail, ok, listPayload, pagePayload } from './envelope.ts'
 import { localize, pageRange, readLang, readPage, type Lang } from './lang.ts'
 import locations from './locations.json' with { type: 'json' }
 import {
@@ -11,7 +11,7 @@ import {
 import { deleteUnusedImagekitUrls } from './imagekit.ts'
 import { smallImageUrl } from './images.ts'
 import { readRequestMeta } from './guard.ts'
-import { deletePushSubscription, notifyStaff, savePushSubscription, vapidPublicKey } from './push.ts'
+import { deletePushSubscription, savePushSubscription, vapidPublicKey } from './push.ts'
 
 type Json = Record<string, unknown>
 type I18n = { fr: string; en: string; ar: string }
@@ -87,7 +87,6 @@ type OrderRow = {
   wilaya: string
   commune: string
   delivery: string
-  note: string
   status: string
   subtotal: number
   packages: number
@@ -111,17 +110,6 @@ type OrderItemRow = {
   qty: number
   price: number
   sort_order: number
-}
-
-type NoteRow = {
-  id: string
-  order_id: string
-  text: string
-  handled: boolean
-  author_id: string | null
-  author_name: string | null
-  author_role: string | null
-  created_at: string
 }
 
 type HistoryRow = {
@@ -195,9 +183,6 @@ const CONFIRMER_ACTIONS = new Set([
   'admin.order.items',
   'admin.products.list',
   'admin.products.search',
-  'admin.notes.list',
-  'admin.note.create',
-  'admin.note.handled',
   'admin.push.key',
   'admin.push.subscribe',
   'admin.push.unsubscribe',
@@ -239,16 +224,6 @@ export async function handleAdmin(
         return await adminOrderItems(body, supabaseAdmin, session)
       case 'admin.order.delete':
         return await adminOrderDelete(body, supabaseAdmin)
-      case 'admin.notes.list':
-        return await adminNotesList(body, supabaseAdmin)
-      case 'admin.note.get':
-        return await adminNoteGet(body, supabaseAdmin)
-      case 'admin.note.create':
-        return await adminNoteCreate(body, supabaseAdmin, session)
-      case 'admin.note.handled':
-        return await adminNoteHandled(body, supabaseAdmin)
-      case 'admin.note.delete':
-        return await adminNoteDelete(body, supabaseAdmin, session)
       case 'admin.products.list':
         return await adminProductsList(body, supabaseAdmin)
       case 'admin.product.get':
@@ -547,88 +522,6 @@ async function adminOrderDelete(body: Json, supabaseAdmin: SupabaseAdmin) {
   return ok({ id })
 }
 
-async function adminNotesList(body: Json, supabaseAdmin: SupabaseAdmin) {
-  const page = readPage(body.page)
-  const pageSize = 10
-  const { from, to } = pageRange(page, pageSize)
-  const phoneOrderIds = await notePhoneOrderIds(body, supabaseAdmin)
-  let query = applyNoteFilters(
-    supabaseAdmin
-      .from('order_notes')
-      .select('id, order_id, text, handled, author_id, author_name, author_role, created_at, orders(customer, phone)', { count: 'exact' })
-      .order('created_at', { ascending: false }),
-    body,
-    phoneOrderIds,
-  )
-
-  const { data, error, count } = await query.range(from, to)
-  const authors = await loadNoteAuthors(supabaseAdmin)
-  if (error && isRangeError(error)) {
-    const counted = await countNotes(body, supabaseAdmin)
-    if (counted.error) return fail(CODES.server, counted.error || 'Could not load notes', 500)
-    return ok({ ...pagePayload('notes', [], counted.count, page, pageSize), authors })
-  }
-  if (error) return fail(CODES.server, error.message || 'Could not load notes', 500)
-  const notes = ((data || []) as Array<NoteRow & { orders?: { customer?: string; phone?: string } | null }>).map((note) => ({
-    id: note.id,
-    text: note.text,
-    handled: note.handled === true,
-    authorName: note.author_name || '',
-    createdAt: note.created_at,
-    orderId: note.order_id,
-    customer: note.orders?.customer || '',
-    phone: note.orders?.phone || '',
-  }))
-  return ok({ ...pagePayload('notes', notes, Number(count || 0), page, pageSize), authors })
-}
-
-async function adminNoteGet(body: Json, supabaseAdmin: SupabaseAdmin) {
-  const id = String(body.id ?? body.noteId ?? '').trim()
-  if (!id) return fail(CODES.validation, 'Note id is required', 400)
-  const { data, error } = await supabaseAdmin.from('order_notes').select('*').eq('id', id).maybeSingle()
-  if (error) return fail(CODES.server, error.message || 'Could not load note', 500)
-  if (!data) return fail(CODES.notFound, 'Note not found', 404)
-  const note = data as NoteRow
-  const payload = await orderScreenPayload(supabaseAdmin, note.order_id, readLang(body.lang))
-  if (!payload) return fail(CODES.notFound, 'Order not found', 404)
-  return ok({ note: slimNote(mapNote(note)), ...payload })
-}
-
-async function adminNoteCreate(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
-  const orderId = String(body.orderId ?? body.id ?? '').trim()
-  const text = String(body.text ?? '').trim()
-  if (!orderId || !text) return fail(CODES.validation, 'Order id and note text are required', 400)
-  const current = await loadOrder(supabaseAdmin, orderId)
-  if (!current) return fail(CODES.notFound, 'Order not found', 404)
-
-  const note = {
-    id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    order_id: orderId,
-    text,
-    handled: false,
-    author_id: session.id,
-    author_name: session.name,
-    author_role: session.role,
-    created_at: new Date().toISOString(),
-  }
-  const { error } = await supabaseAdmin.from('order_notes').insert(note)
-  if (error) return fail(CODES.server, error.message || 'Could not save note', 500)
-  await insertHistory(supabaseAdmin, orderId, session, 'note', { text })
-  if (session.role === 'confirmer') {
-    try {
-      await notifyStaff(supabaseAdmin, 'admin-note', {
-        title: `Note de ${session.name}`,
-        body: `${orderId} · ${text.slice(0, 80)}`,
-        url: `./#/admin/notes/${note.id}?commande=${orderId}`,
-      })
-    } catch {
-      /* note is already saved */
-    }
-  }
-  const payload = await orderScreenPayload(supabaseAdmin, orderId, readLang(body.lang))
-  return ok({ note: slimNote(mapNote(note as NoteRow)), ...(payload || { order: null }) })
-}
-
 async function adminPushSubscribe(
   body: Json,
   supabaseAdmin: SupabaseAdmin,
@@ -648,51 +541,6 @@ async function adminPushSubscribe(
 async function adminPushUnsubscribe(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
   await deletePushSubscription(supabaseAdmin, session.id, String(body.endpoint || '').trim())
   return ok({ subscribed: false })
-}
-
-async function adminNoteHandled(body: Json, supabaseAdmin: SupabaseAdmin) {
-  const orderId = String(body.orderId ?? '').trim()
-  const noteId = String(body.noteId ?? body.id ?? '').trim()
-  if (!orderId || !noteId) return fail(CODES.validation, 'Order id and note id are required', 400)
-  if (typeof body.handled !== 'boolean') return fail(CODES.validation, 'handled must be true or false', 400)
-
-  const { data, error: readError } = await supabaseAdmin
-    .from('order_notes')
-    .select('*')
-    .eq('id', noteId)
-    .eq('order_id', orderId)
-    .maybeSingle()
-  if (readError) return fail(CODES.server, readError.message || 'Could not read note', 500)
-  if (!data) return fail(CODES.notFound, 'Note not found', 404)
-
-  const { error } = await supabaseAdmin.from('order_notes').update({ handled: body.handled }).eq('id', noteId)
-  if (error) return fail(CODES.server, error.message || 'Could not update note', 500)
-  const payload = await orderScreenPayload(supabaseAdmin, orderId, readLang(body.lang))
-  return ok({
-    note: slimNote(mapNote({ ...(data as NoteRow), handled: body.handled })),
-    ...(payload || { order: null }),
-  })
-}
-
-async function adminNoteDelete(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
-  if (session.role !== 'admin') return fail(CODES.forbidden, 'Forbidden', 403)
-  const orderId = String(body.orderId ?? '').trim()
-  const noteId = String(body.noteId ?? body.id ?? '').trim()
-  if (!orderId || !noteId) return fail(CODES.validation, 'Order id and note id are required', 400)
-
-  const { data, error: readError } = await supabaseAdmin
-    .from('order_notes')
-    .select('id')
-    .eq('id', noteId)
-    .eq('order_id', orderId)
-    .maybeSingle()
-  if (readError) return fail(CODES.server, readError.message || 'Could not read note', 500)
-  if (!data) return fail(CODES.notFound, 'Note not found', 404)
-
-  const { error } = await supabaseAdmin.from('order_notes').delete().eq('id', noteId).eq('order_id', orderId)
-  if (error) return fail(CODES.server, error.message || 'Could not delete note', 500)
-  const payload = await orderScreenPayload(supabaseAdmin, orderId, readLang(body.lang))
-  return ok({ id: noteId, ...(payload || { order: null }) })
 }
 
 async function adminProductsList(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -1126,7 +974,13 @@ async function saveConfirmer(input: Json, supabaseAdmin: SupabaseAdmin) {
   if (!name || !username || !password) {
     return fail(CODES.validation, 'Name, username and password are required', 400)
   }
-  if (await findStaffByUsername(supabaseAdmin, username)) {
+  const taken = await findStaffByUsername(supabaseAdmin, username)
+  if (taken) {
+    if (taken.role === 'confirmer' && taken.name === name) {
+      const staff = await loadStaff(supabaseAdmin)
+      const saved = staff.find((item) => item.id === taken.id)
+      return ok({ staff: saved || mapStaff(taken), ...listPayload('staff', staff) })
+    }
     return fail(CODES.conflict, 'Username is taken', 409)
   }
 
@@ -1140,7 +994,15 @@ async function saveConfirmer(input: Json, supabaseAdmin: SupabaseAdmin) {
   }
   const { error } = await supabaseAdmin.from('staff').insert(person)
   if (error) {
-    if (isUniqueViolation(error)) return fail(CODES.conflict, 'Username is taken', 409)
+    if (isUniqueViolation(error)) {
+      const raced = await findStaffByUsername(supabaseAdmin, username)
+      if (raced && raced.role === 'confirmer' && raced.name === name) {
+        const staff = await loadStaff(supabaseAdmin)
+        const saved = staff.find((item) => item.id === raced.id)
+        return ok({ staff: saved || mapStaff(raced), ...listPayload('staff', staff) })
+      }
+      return fail(CODES.conflict, 'Username is taken', 409)
+    }
     return fail(CODES.server, error.message || 'Could not save staff', 500)
   }
   const staff = await loadStaff(supabaseAdmin)
@@ -1184,20 +1046,17 @@ async function syncConfirmers(list: unknown[], supabaseAdmin: SupabaseAdmin) {
 }
 
 async function loadOrders(supabaseAdmin: SupabaseAdmin) {
-  const [{ data: orderRows, error: orderError }, { data: itemRows, error: itemError }, { data: noteRows, error: noteError }] =
+  const [{ data: orderRows, error: orderError }, { data: itemRows, error: itemError }] =
     await Promise.all([
       supabaseAdmin.from('orders').select('*').order('created_at', { ascending: false }),
       supabaseAdmin.from('order_items').select('*').order('sort_order', { ascending: true }),
-      supabaseAdmin.from('order_notes').select('*').order('created_at', { ascending: true }),
     ])
   if (orderError) throw new Error(orderError.message || 'Could not load orders')
   if (itemError) throw new Error(itemError.message || 'Could not load order items')
-  if (noteError) throw new Error(noteError.message || 'Could not load order notes')
 
   const itemsByOrder = groupBy((itemRows || []) as OrderItemRow[], (row) => row.order_id)
-  const notesByOrder = groupBy((noteRows || []) as NoteRow[], (row) => row.order_id)
   return ((orderRows || []) as OrderRow[]).map((row) =>
-    mapOrder(row, itemsByOrder.get(row.id) || [], notesByOrder.get(row.id) || [], []),
+    mapOrder(row, itemsByOrder.get(row.id) || [], []),
   )
 }
 
@@ -1205,16 +1064,14 @@ async function loadOrder(supabaseAdmin: SupabaseAdmin, id: string) {
   const { data, error } = await supabaseAdmin.from('orders').select('*').eq('id', id).maybeSingle()
   if (error) throw new Error(error.message || 'Could not load order')
   if (!data) return null
-  const [{ data: items, error: itemError }, { data: notes, error: noteError }, { data: history, error: historyError }] =
+  const [{ data: items, error: itemError }, { data: history, error: historyError }] =
     await Promise.all([
       supabaseAdmin.from('order_items').select('*').eq('order_id', id).order('sort_order', { ascending: true }),
-      supabaseAdmin.from('order_notes').select('*').eq('order_id', id).order('created_at', { ascending: true }),
       supabaseAdmin.from('order_history').select('*').eq('order_id', id).order('at', { ascending: true }),
     ])
   if (itemError) throw new Error(itemError.message || 'Could not load order items')
-  if (noteError) throw new Error(noteError.message || 'Could not load order notes')
   if (historyError) throw new Error(historyError.message || 'Could not load order history')
-  return mapOrder(data as OrderRow, (items || []) as OrderItemRow[], (notes || []) as NoteRow[], (history || []) as HistoryRow[])
+  return mapOrder(data as OrderRow, (items || []) as OrderItemRow[], (history || []) as HistoryRow[])
 }
 
 async function loadProducts(supabaseAdmin: SupabaseAdmin): Promise<AdminProduct[]> {
@@ -1354,16 +1211,6 @@ function orderListRow(
   }
 }
 
-function slimNote(note: ReturnType<typeof mapNote>) {
-  return {
-    id: note.id,
-    text: note.text,
-    handled: note.handled,
-    authorName: note.authorName,
-    createdAt: note.createdAt,
-  }
-}
-
 function slimHistory(event: ReturnType<typeof mapHistory>) {
   return {
     id: event.id,
@@ -1384,7 +1231,6 @@ function localizeOrder(order: ReturnType<typeof mapOrder>, lang: Lang) {
     wilaya: localizedWilaya(order.wilayaCode, order.wilaya, lang),
     commune: localizedCommune(order.wilayaCode, order.commune, lang),
     delivery: order.delivery,
-    note: order.note,
     clientIp: order.clientIp,
     forwardedFor: order.forwardedFor,
     userAgent: order.userAgent,
@@ -1406,7 +1252,6 @@ function localizeOrder(order: ReturnType<typeof mapOrder>, lang: Lang) {
       image: item.image || '',
       focus: item.focus || 'center',
     })),
-    staffNotes: order.staffNotes.map(slimNote),
     history: order.history.map(slimHistory),
   }
 }
@@ -1522,46 +1367,6 @@ async function countOrders(body: Json, supabaseAdmin: SupabaseAdmin) {
   return { count: Number(count || 0), error: error?.message || '' }
 }
 
-async function notePhoneOrderIds(body: Json, supabaseAdmin: SupabaseAdmin) {
-  const search = cleanSearch(body.query)
-  const phone = search.replace(/\D/g, '')
-  if (!search || phone.length < 2) return [] as string[]
-  const { data: phoneOrders } = await supabaseAdmin.from('orders').select('id').ilike('phone', `%${phone}%`)
-  return ((phoneOrders || []) as Array<{ id: string }>).map((row) => row.id)
-}
-
-function applyNoteFilters(query: any, body: Json, phoneOrderIds: string[]) {
-  const handled = String(body.handled || 'all')
-  if (handled === 'open') query = query.eq('handled', false)
-  if (handled === 'done') query = query.eq('handled', true)
-  const author = String(body.author || '').trim()
-  if (author && author !== 'all') query = query.eq('author_id', author)
-  const search = cleanSearch(body.query)
-  if (search) {
-    query = query.or(`text.ilike.%${search}%,author_name.ilike.%${search}%,order_id.ilike.%${search}%`)
-    if (phoneOrderIds.length) query = query.in('order_id', phoneOrderIds)
-  }
-  return query
-}
-
-async function countNotes(body: Json, supabaseAdmin: SupabaseAdmin) {
-  const phoneOrderIds = await notePhoneOrderIds(body, supabaseAdmin)
-  const query = applyNoteFilters(supabaseAdmin.from('order_notes').select('id', { count: 'exact', head: true }), body, phoneOrderIds)
-  const { count, error } = await query
-  return { count: Number(count || 0), error: error?.message || '' }
-}
-
-async function loadNoteAuthors(supabaseAdmin: SupabaseAdmin) {
-  const { data } = await supabaseAdmin.from('order_notes').select('author_id, author_name')
-  const seen = new Map<string, string>()
-  for (const row of (data || []) as Array<{ author_id?: string; author_name?: string }>) {
-    const id = String(row.author_id || '').trim()
-    if (!id || seen.has(id)) continue
-    seen.set(id, String(row.author_name || id))
-  }
-  return [...seen.entries()].map(([id, name]) => ({ id, name }))
-}
-
 function applyProductFilters(query: any, body: Json) {
   const availability = String(body.availability || 'all')
   if (availability === 'available') query = query.eq('available', true)
@@ -1658,7 +1463,7 @@ async function categoryProductCounts(supabaseAdmin: SupabaseAdmin, ids: string[]
   return counts
 }
 
-function mapOrder(row: OrderRow, items: OrderItemRow[], notes: NoteRow[], history: HistoryRow[]) {
+function mapOrder(row: OrderRow, items: OrderItemRow[], history: HistoryRow[]) {
   const created = row.created_at ? new Date(row.created_at) : new Date()
   const dateIso = Number.isNaN(created.getTime()) ? '' : dateIsoFrom(created)
   return {
@@ -1669,7 +1474,6 @@ function mapOrder(row: OrderRow, items: OrderItemRow[], notes: NoteRow[], histor
     wilaya: row.wilaya,
     commune: row.commune,
     delivery: row.delivery,
-    note: row.note || '',
     clientIp: row.client_ip || '',
     forwardedFor: row.forwarded_for || '',
     userAgent: row.user_agent || '',
@@ -1695,20 +1499,7 @@ function mapOrder(row: OrderRow, items: OrderItemRow[], notes: NoteRow[], histor
         image: '',
         focus: 'center',
       })),
-    staffNotes: notes.map(mapNote),
     history: history.map(mapHistory),
-  }
-}
-
-function mapNote(row: NoteRow) {
-  return {
-    id: row.id,
-    text: row.text,
-    handled: row.handled === true,
-    authorId: row.author_id || '',
-    authorName: row.author_name || '',
-    authorRole: row.author_role || '',
-    createdAt: row.created_at,
   }
 }
 

@@ -31,10 +31,8 @@ import PushGuide from './PushGuide.jsx'
 import { guideDismissed, notificationPermission, registerPushWorker, subscribeStaffPush } from './push.js'
 import { orderStatuses } from '../data/orders.js'
 import {
-  createOrderNote,
   deleteCategory,
   deleteOrder,
-  deleteOrderNote,
   deleteProduct,
   deleteStaffMember,
   loadAdminOrder,
@@ -44,7 +42,6 @@ import {
   saveProduct,
   saveSettings,
   saveStaffMember,
-  setOrderNoteHandled,
   moveProduct,
   moveCategory,
 } from '../data/store.js'
@@ -442,7 +439,7 @@ export default function AdminApp({ path }) {
 
   const rawSection = path.split('/')[2]
   const section = isConfirmer ? 'commandes' : rawSection || 'accueil'
-  const adminSections = ['accueil', 'commandes', 'notes', 'confirmateurs', 'produits', 'categories', 'reglages', 'limites']
+  const adminSections = ['accueil', 'commandes', 'confirmateurs', 'produits', 'categories', 'reglages', 'limites']
   const unknownAdminPage = isAdmin && Boolean(rawSection) && !adminSections.includes(section)
   const detailId = isConfirmer
     ? path.startsWith('/admin/commandes/')
@@ -450,7 +447,6 @@ export default function AdminApp({ path }) {
       : undefined
     : path.split('/')[3]
 
-  const noteOrderId = section === 'notes' && detailId ? route.params.get('commande') || '' : ''
   const dashboardReq = useApi('admin.dashboard', {}, [lang, reload], Boolean(session && isAdmin && section === 'accueil'))
   const productReq = useApi(
     'admin.product.get',
@@ -566,7 +562,6 @@ export default function AdminApp({ path }) {
   }
 
   const [detailOrder, setDetailOrder] = useState(null)
-  const [detailNote, setDetailNote] = useState(null)
   const [detailProducts, setDetailProducts] = useState([])
   const [detailSettings, setDetailSettings] = useState(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -577,13 +572,11 @@ export default function AdminApp({ path }) {
     setDetailOrder(payload.order)
     if (Array.isArray(payload.products)) setDetailProducts(payload.products)
     if (payload.settings) setDetailSettings(payload.settings)
-    if (payload.note) setDetailNote(payload.note)
   }
 
   useEffect(() => {
-    if (!session || !detailId || (section !== 'commandes' && section !== 'notes')) {
+    if (!session || !detailId || section !== 'commandes') {
       setDetailOrder(null)
-      setDetailNote(null)
       setDetailProducts([])
       setDetailSettings(null)
       setDetailLoading(false)
@@ -591,10 +584,9 @@ export default function AdminApp({ path }) {
       return undefined
     }
     let cancelled = false
-    const orderId = section === 'notes' ? noteOrderId : detailId
+    const orderId = detailId
     if (!orderId) {
       setDetailOrder(null)
-      setDetailNote(null)
       setDetailLoading(false)
       return undefined
     }
@@ -605,31 +597,19 @@ export default function AdminApp({ path }) {
       setDetailLoading(false)
       if (!result.ok || !result.payload?.order) {
         setDetailOrder(null)
-        setDetailNote(null)
         setDetailError(result.message || '')
         return
       }
       applyDetailPayload(result.payload)
-      if (section === 'notes') {
-        const found = result.payload.note || (result.payload.order.staffNotes || []).find((item) => item.id === detailId)
-        setDetailNote(found || null)
-      }
     })
     return () => {
       cancelled = true
     }
-  }, [session, section, detailId, noteOrderId, lang, reload])
+  }, [session, section, detailId, lang, reload])
 
   if (!session) return <AdminLogin onLogin={login} />
 
   const selectedOrder = detailOrder?.id === detailId ? detailOrder : null
-  const selectedNote =
-    detailOrder && detailId
-      ? {
-          order: detailOrder,
-          note: detailNote?.id === detailId ? detailNote : (detailOrder.staffNotes || []).find((item) => item.id === detailId),
-        }
-      : null
   const selectedProduct = productReq.payload?.product || null
   const selectedCategory = categoryReq.payload?.category || null
   const settings = detailSettings || { shopOpen: true }
@@ -650,9 +630,6 @@ export default function AdminApp({ path }) {
             </a>
             <a className={section === 'commandes' ? 'is-active' : ''} href="#/admin/commandes">
               {t('admin.orders')}
-            </a>
-            <a className={section === 'notes' ? 'is-active' : ''} href="#/admin/notes">
-              {t('admin.notes')}
             </a>
             <a className={section === 'confirmateurs' ? 'is-active' : ''} href="#/admin/confirmateurs">
               {t('admin.confirmers')}
@@ -725,29 +702,6 @@ export default function AdminApp({ path }) {
                 return true
               })
             }}
-            onAddNote={async (text) => {
-              await runBusy(t('admin.busy'), async () => {
-                const result = await createOrderNote(selectedOrder.id, text)
-                if (!result.ok) {
-                  flash(result.message)
-                  return
-                }
-                applyDetailPayload(result.payload)
-                flash(t('admin.noteSaved'))
-              })
-            }}
-            onDeleteNote={async (noteId) => {
-              if (!isAdmin) return
-              await runBusy(t('admin.busy'), async () => {
-                const result = await deleteOrderNote(selectedOrder.id, noteId)
-                if (!result.ok) {
-                  flash(result.message)
-                  return
-                }
-                applyDetailPayload(result.payload)
-                flash(t('admin.noteDeleted'))
-              })
-            }}
             onDelete={async () => {
               if (!isAdmin) return
               const result = await runBusy(t('admin.busy'), () => deleteOrder(selectedOrder.id))
@@ -779,123 +733,6 @@ export default function AdminApp({ path }) {
               {t('admin.orders')}
             </a>
           </div>
-        )}
-
-        {isAdmin && section === 'notes' && !detailId && (
-          <NotesBoard
-            reload={reload}
-            onToggle={async (orderId, noteId, handled) => {
-              await runBusy(t('admin.busy'), async () => {
-                const result = await setOrderNoteHandled(orderId, noteId, handled)
-                if (!result.ok) flash(result.message)
-                else bump()
-              })
-            }}
-            onDelete={async (orderId, noteId) => {
-              await runBusy(t('admin.busy'), async () => {
-                const result = await deleteOrderNote(orderId, noteId)
-                if (!result.ok) {
-                  flash(result.message)
-                  return
-                }
-                bump()
-                flash(t('admin.noteDeleted'))
-              })
-            }}
-          />
-        )}
-
-        {isAdmin && section === 'notes' && detailId && selectedNote?.note && (
-          <NoteDetail
-            order={detailOrder?.id === selectedNote.order.id ? detailOrder : selectedNote.order}
-            note={selectedNote.note}
-            products={detailProducts}
-            settings={settings}
-            session={session}
-            onStatus={async (status) => {
-              if (!canSetStatus(selectedNote.order.status, status, session.role)) return
-              await runBusy(t('admin.busyStatus'), async () => {
-                const result = await saveOrderStatus(selectedNote.order.id, status)
-                if (!result.ok) {
-                  flash(result.message)
-                  return
-                }
-                applyDetailPayload(result.payload)
-                flash(t('admin.statusSaved'))
-              })
-            }}
-            onSaveItems={async (nextOrder) => {
-              return runBusy(t('admin.busy'), async () => {
-                const result = await saveOrderItems(selectedNote.order.id, nextOrder.items)
-                if (!result.ok) {
-                  flash(result.message)
-                  return false
-                }
-                applyDetailPayload(result.payload)
-                flash(t('admin.itemsSaved'))
-                return true
-              })
-            }}
-            onAddNote={async (text) => {
-              await runBusy(t('admin.busy'), async () => {
-                const result = await createOrderNote(selectedNote.order.id, text)
-                if (!result.ok) {
-                  flash(result.message)
-                  return
-                }
-                applyDetailPayload(result.payload)
-                flash(t('admin.noteSaved'))
-              })
-            }}
-            onToggle={async (handled) => {
-              await runBusy(t('admin.busy'), async () => {
-                const result = await setOrderNoteHandled(selectedNote.order.id, selectedNote.note.id, handled)
-                if (!result.ok) flash(result.message)
-                else applyDetailPayload(result.payload)
-              })
-            }}
-            onDeleteNote={async (noteId) => {
-              await runBusy(t('admin.busy'), async () => {
-                const result = await deleteOrderNote(selectedNote.order.id, noteId)
-                if (!result.ok) {
-                  flash(result.message)
-                  return
-                }
-                flash(t('admin.noteDeleted'))
-                if (noteId === selectedNote.note.id) navigate('/admin/notes')
-                else applyDetailPayload(result.payload)
-              })
-            }}
-            onDeleteOrder={async () => {
-              const result = await runBusy(t('admin.busy'), () => deleteOrder(selectedNote.order.id))
-              if (!result.ok) {
-                flash(result.message)
-                return
-              }
-              try {
-                const last = JSON.parse(localStorage.getItem('dido-order') || sessionStorage.getItem('dido-order') || 'null')
-                if (last?.id === selectedNote.order.id) {
-                  localStorage.removeItem('dido-order')
-                  sessionStorage.removeItem('dido-order')
-                }
-              } catch {
-                localStorage.removeItem('dido-order')
-                sessionStorage.removeItem('dido-order')
-              }
-              flash(t('admin.orderDeleted'))
-              navigate('/admin/notes')
-            }}
-          />
-        )}
-
-        {isAdmin && section === 'notes' && detailId && detailLoading && <AdminListSkeleton />}
-        {isAdmin && section === 'notes' && detailId && !detailLoading && (!detailOrder || !selectedNote?.note) && (
-          <>
-            <a className="admin-back" href="#/admin/notes">
-              {t('admin.backNotes')}
-            </a>
-            <p>{t('admin.noteMissing')}</p>
-          </>
         )}
 
         {isAdmin && section === 'confirmateurs' && (
@@ -1869,7 +1706,6 @@ function historyText(event, t) {
     })
   }
   if (event.action === 'items') return t('admin.historyItems', { name: event.actorName })
-  if (event.action === 'note') return t('admin.historyNote', { name: event.actorName })
   return event.actorName
 }
 
@@ -1892,13 +1728,10 @@ function OrderDetail({
   session,
   onStatus,
   onSaveItems,
-  onAddNote,
-  onDeleteNote,
   onDelete,
   backHref = '#/admin/commandes',
   backLabel,
   hideBack = false,
-  focusNoteId = '',
 }) {
   const { t, loc, lang } = useLang()
   const isAdmin = session?.role === 'admin'
@@ -1910,8 +1743,6 @@ function OrderDetail({
   const [searchOpen, setSearchOpen] = useState(false)
   const [error, setError] = useState('')
   const [confirmOpen, setConfirmOpen] = useState(false)
-  const [note, setNote] = useState('')
-  const [pendingNote, setPendingNote] = useState(null)
 
   const [matches, setMatches] = useState([])
   const [lineProducts, setLineProducts] = useState(products)
@@ -2067,10 +1898,6 @@ function OrderDetail({
             <div>
               <dt>{t('admin.date')}</dt>
               <dd>{orderDateLabel(order, lang)}</dd>
-            </div>
-            <div>
-              <dt>{t('admin.note')}</dt>
-              <dd>{order.note || t('admin.noNote')}</dd>
             </div>
             <div>
               <dt>{t('admin.clientIp')}</dt>
@@ -2318,47 +2145,6 @@ function OrderDetail({
         )}
       </div>
 
-      <div className="admin-panel">
-        <h2>{t('admin.staffNotes')}</h2>
-        <p className="muted-note">{t('admin.staffNotesHint')}</p>
-        {(order.staffNotes || []).length === 0 && <p className="muted-note">{t('admin.noStaffNotes')}</p>}
-        <div className="note-list">
-          {(order.staffNotes || []).map((item) => (
-            <article
-              className={`note-card${item.handled ? ' is-handled' : ''}${item.id === focusNoteId ? ' is-focus' : ''}`}
-              key={item.id}
-            >
-              <strong>{item.authorName}</strong>
-              <span>{formatWhen(item.createdAt, lang)}</span>
-              <p>{item.text}</p>
-              <p className="muted-note">{item.handled ? t('admin.notesHandled') : t('admin.notesOpen')}</p>
-              {isAdmin && (
-                <div className="note-actions">
-                  <button className="btn btn-danger btn-compact" type="button" onClick={() => setPendingNote(item)}>
-                    {t('admin.deleteNote')}
-                  </button>
-                </div>
-              )}
-            </article>
-          ))}
-        </div>
-        <label className="note-form">
-          {t('admin.addNote')}
-          <textarea rows="3" value={note} onChange={(event) => setNote(event.target.value)} />
-        </label>
-        <button
-          className="btn btn-dark"
-          type="button"
-          disabled={!note.trim()}
-          onClick={async () => {
-            await onAddNote(note.trim())
-            setNote('')
-          }}
-        >
-          {t('admin.saveNote')}
-        </button>
-      </div>
-
       {isAdmin && (
         <div className="admin-panel">
           <h2>{t('admin.history')}</h2>
@@ -2398,20 +2184,6 @@ function OrderDetail({
             onDelete()
           }}
           onCancel={() => setConfirmOpen(false)}
-        />
-      )}
-      {isAdmin && (
-        <ConfirmDialog
-          open={Boolean(pendingNote)}
-          title={t('admin.deleteNoteTitle')}
-          text={t('admin.deleteNoteText', { id: order.id })}
-          confirmLabel={t('admin.deleteNote')}
-          onConfirm={() => {
-            const noteId = pendingNote?.id
-            setPendingNote(null)
-            if (noteId) onDeleteNote(noteId)
-          }}
-          onCancel={() => setPendingNote(null)}
         />
       )}
     </>
@@ -3105,225 +2877,6 @@ function CategoryForm({ category, productCount = 0, onSave, onDelete }) {
   )
 }
 
-function NoteDetail({
-  order,
-  note,
-  products,
-  settings,
-  session,
-  onStatus,
-  onSaveItems,
-  onAddNote,
-  onToggle,
-  onDeleteNote,
-  onDeleteOrder,
-}) {
-  const { t, lang } = useLang()
-  const [pendingDelete, setPendingDelete] = useState(false)
-
-  return (
-    <>
-      <a className="admin-back" href="#/admin/notes">
-        {t('admin.backNotes')}
-      </a>
-      <div className="admin-heading">
-        <div>
-          <p className="eyebrow">{t('admin.notes')}</p>
-          <h1>{t('admin.noteDetail')}</h1>
-        </div>
-        <span className={`status-pill ${note.handled ? 'status-Livrée' : 'status-Nouvelle'}`}>
-          {note.handled ? t('admin.notesHandled') : t('admin.notesOpen')}
-        </span>
-      </div>
-
-      <article className={`admin-panel note-card note-focus${note.handled ? ' is-handled' : ''}`}>
-        <div className="note-card-top">
-          <strong>{note.authorName}</strong>
-          <span>{formatWhen(note.createdAt, lang)}</span>
-        </div>
-        <p>{note.text}</p>
-        <p className="muted-note">
-          {order.id} · {order.customer}
-        </p>
-        <div className="note-actions">
-          <button className="btn btn-soft" type="button" onClick={() => onToggle(!note.handled)}>
-            {note.handled ? t('admin.reopenNote') : t('admin.markNote')}
-          </button>
-          <button className="btn btn-danger btn-compact" type="button" onClick={() => setPendingDelete(true)}>
-            {t('admin.deleteNote')}
-          </button>
-        </div>
-      </article>
-
-      <p className="muted-note note-order-kicker">{t('admin.relatedOrder')}</p>
-      <OrderDetail
-        key={order.id}
-        order={order}
-        products={products}
-        settings={settings}
-        session={session}
-        hideBack
-        focusNoteId={note.id}
-        onStatus={onStatus}
-        onSaveItems={onSaveItems}
-        onAddNote={onAddNote}
-        onDeleteNote={onDeleteNote}
-        onDelete={onDeleteOrder}
-      />
-
-      <ConfirmDialog
-        open={pendingDelete}
-        title={t('admin.deleteNoteTitle')}
-        text={t('admin.deleteNoteText', { id: order.id })}
-        confirmLabel={t('admin.deleteNote')}
-        onConfirm={() => {
-          setPendingDelete(false)
-          onDeleteNote(note.id)
-        }}
-        onCancel={() => setPendingDelete(false)}
-      />
-    </>
-  )
-}
-
-function NotesBoard({ reload = 0, onToggle, onDelete }) {
-  const { t, lang } = useLang()
-  const route = useHashRoute()
-  const page = pageFromParams(route.params)
-  const query = route.params.get('q') || ''
-  const author = paramOr(route.params, 'author')
-  const handled = paramOr(route.params, 'handled')
-  const [draft, setDraft] = useState(query)
-  const [pendingDelete, setPendingDelete] = useState(null)
-  const [filtersOpen, setFiltersOpen] = useState(false)
-  const listReq = useApi('admin.notes.list', { page, query, author, handled }, [lang, reload, page, query, author, handled])
-  const notes = listReq.payload?.notes || []
-  useEffect(() => {
-    setDraft(query)
-  }, [query])
-  useEffect(() => {
-    const pageCount = listReq.payload?.page_count || 1
-    if (listReq.payload && page > pageCount) navigate(withPage('/admin/notes', route.params, pageCount))
-  }, [listReq.payload, page, route.params])
-
-  function setFilter(patch, replace = false) {
-    writeListQuery('/admin/notes', route.params, patch, { replace })
-  }
-
-  const authorOptions = useMemo(() => {
-    const authors = listReq.payload?.authors || []
-    return [
-      { id: 'all', label: t('admin.filterAll') },
-      ...authors
-        .map((item) => ({ id: item.id, label: item.name || item.id }))
-        .sort((left, right) => left.label.localeCompare(right.label, lang)),
-    ]
-  }, [listReq.payload, lang, t])
-
-  const filtered = notes
-
-  const canClear = author !== 'all' || handled !== 'all'
-  const filterCount = [author, handled].filter((value) => value !== 'all').length
-  const selectedAuthor = authorOptions.find((option) => option.id === author)
-  const activeFilters = [
-    author !== 'all' && { id: 'author', label: selectedAuthor?.label || author, onRemove: () => setFilter({ author: 'all' }) },
-    handled !== 'all' && {
-      id: 'handled',
-      label: handled === 'done' ? t('admin.notesHandled') : t('admin.notesOpen'),
-      onRemove: () => setFilter({ handled: 'all' }),
-    },
-  ].filter(Boolean)
-
-  return (
-    <>
-      <div className="admin-heading">
-        <div>
-          <p className="eyebrow">{t('admin.follow')}</p>
-          <h1>{t('admin.notes')}</h1>
-        </div>
-      </div>
-      <p className="admin-guide">{t('admin.notesGuide')}</p>
-      <AdminToolbar
-        query={draft}
-        onQuery={(value) => {
-          setDraft(value)
-          setFilter({ q: value }, true)
-        }}
-        placeholder={t('admin.searchNotes')}
-        filterCount={filterCount}
-        onOpenFilters={() => setFiltersOpen(true)}
-        countLabel={listReq.loading ? t('boot.loading') : resultLabel(t, listReq.payload?.Item_count || 0)}
-      />
-      <ActiveFilters items={activeFilters} />
-      <FilterSheet
-        open={filtersOpen}
-        title={t('admin.filters')}
-        canClear={canClear}
-        onClear={() => setFilter({ author: 'all', handled: 'all' })}
-        onClose={() => setFiltersOpen(false)}
-      >
-        <FilterChips label={t('admin.filterAuthor')} value={author} onChange={(value) => setFilter({ author: value })} options={authorOptions} />
-        <FilterChips
-          label={t('admin.filterHandled')}
-          value={handled}
-          onChange={(value) => setFilter({ handled: value })}
-          options={[
-            { id: 'all', label: t('admin.filterAll') },
-            { id: 'open', label: t('admin.notesOpen') },
-            { id: 'done', label: t('admin.notesHandled') },
-          ]}
-        />
-      </FilterSheet>
-      {listReq.loading && <AdminListSkeleton />}
-      {listReq.error && <p className="form-error">{publicErrorMessage(listReq.error, t) || t('admin.loadError')}</p>}
-      {!listReq.loading && !listReq.error && notes.length === 0 && <p className="muted-note">{t('admin.noNotesYet')}</p>}
-      {!listReq.loading && notes.length > 0 && filtered.length === 0 && <p className="muted-note">{t('admin.noFilterMatch')}</p>}
-      <div className="note-list">
-        {filtered.map((note) => (
-          <article className={`admin-panel note-card${note.handled ? ' is-handled' : ''}`} key={note.id}>
-            <div className="note-card-top">
-              <strong>{note.authorName}</strong>
-              <span>{formatWhen(note.createdAt, lang)}</span>
-            </div>
-            <p>{note.text}</p>
-            <p className="muted-note">
-              {note.orderId} · {note.customer}
-            </p>
-            <div className="note-actions">
-              <a className="btn btn-dark order-open-btn" href={`#/admin/notes/${note.id}?commande=${note.orderId}`}>
-                {t('admin.open')}
-              </a>
-              <button className="btn btn-soft" type="button" onClick={() => onToggle(note.orderId, note.id, !note.handled)}>
-                {note.handled ? t('admin.reopenNote') : t('admin.markNote')}
-              </button>
-              <button className="btn btn-danger btn-compact" type="button" onClick={() => setPendingDelete(note)}>
-                {t('admin.deleteNote')}
-              </button>
-            </div>
-          </article>
-        ))}
-      </div>
-      <ConfirmDialog
-        open={Boolean(pendingDelete)}
-        title={t('admin.deleteNoteTitle')}
-        text={pendingDelete ? t('admin.deleteNoteText', { id: pendingDelete.orderId }) : ''}
-        confirmLabel={t('admin.deleteNote')}
-        onConfirm={() => {
-          const note = pendingDelete
-          setPendingDelete(null)
-          if (note) onDelete(note.orderId, note.id)
-        }}
-        onCancel={() => setPendingDelete(null)}
-      />
-      <Pager
-        page={listReq.payload?.page || page}
-        pageCount={listReq.payload?.page_count || 1}
-        onPage={(next) => navigate(withPage('/admin/notes', route.params, next))}
-      />
-    </>
-  )
-}
-
 function StaffBoard({ reload = 0, onChanged, onAdd, onToggle, onDelete }) {
   const { t, lang } = useLang()
   const route = useHashRoute()
@@ -3342,6 +2895,9 @@ function StaffBoard({ reload = 0, onChanged, onAdd, onToggle, onDelete }) {
   }, [listReq.payload, page, route.params])
   const [form, setForm] = useState({ name: '', username: '', password: '' })
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [draftId, setDraftId] = useState(() => `staff-${Date.now()}`)
+  const savingRef = useRef(false)
   const [pendingDelete, setPendingDelete] = useState(null)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const filtered = staff
@@ -3352,6 +2908,7 @@ function StaffBoard({ reload = 0, onChanged, onAdd, onToggle, onDelete }) {
 
   async function addPerson(event) {
     event.preventDefault()
+    if (savingRef.current) return
     const name = form.name.trim()
     const username = form.username.trim().toLowerCase()
     const password = form.password.trim()
@@ -3363,12 +2920,17 @@ function StaffBoard({ reload = 0, onChanged, onAdd, onToggle, onDelete }) {
       setError(t('admin.staffTaken'))
       return
     }
-    const saved = await onAdd({ id: `staff-${Date.now()}`, name, username, password, active: true })
+    savingRef.current = true
+    setSaving(true)
+    const saved = await onAdd({ id: draftId, name, username, password, active: true })
+    savingRef.current = false
+    setSaving(false)
     if (!saved) {
-      setError(t('admin.staffTaken'))
+      setError(t('admin.staffSaveFailed'))
       return
     }
     setForm({ name: '', username: '', password: '' })
+    setDraftId(`staff-${Date.now()}`)
     setError('')
   }
 
@@ -3405,8 +2967,8 @@ function StaffBoard({ reload = 0, onChanged, onAdd, onToggle, onDelete }) {
           />
         </label>
         {error && <p className="form-error">{error}</p>}
-        <button className="btn btn-dark" type="submit">
-          {t('admin.addConfirmer')}
+        <button className="btn btn-dark" type="submit" disabled={saving}>
+          {saving ? t('admin.busy') : t('admin.addConfirmer')}
         </button>
       </form>
 

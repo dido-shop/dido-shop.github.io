@@ -10,4 +10,5 @@ dist
 .env.vapid
 supabase/.temp
 docs/
+dido-catalog-output/
 

@@ -13,7 +13,6 @@ const SHOP_ACTIONS = new Set([
   'shop.cart',
   'shop.settings',
   'shop.order.create',
-  'shop.order.receipt',
 ])
 
 Deno.serve(async (req) => {

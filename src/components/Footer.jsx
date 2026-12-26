@@ -1,6 +1,6 @@
 import { shopContact } from '../data/catalog.js'
 import { useLang } from '../lib/i18n.js'
-import { IconFacebook } from './Icons.jsx'
+import { IconInstagram } from './Icons.jsx'
 
 export default function Footer({ settings, onOpenCart }) {
   const { t, loc } = useLang()
@@ -34,17 +34,16 @@ export default function Footer({ settings, onOpenCart }) {
           <a href="#/aide/retours">{t('footer.returns')}</a>
           <a href="#/aide/faq">{t('footer.faq')}</a>
           <a href="#/aide/contact">{t('footer.contact')}</a>
-          <a href="#/commande/suivi">{t('lookup.title')}</a>
         </div>
 
         <div>
           <h3>{t('footer.contact')}</h3>
-          <a href={shopContact.facebook} target="_blank" rel="noreferrer">
-            {t('help.facebook')}
+          <a href={shopContact.instagram} target="_blank" rel="noreferrer">
+            {t('help.instagram')}
           </a>
           {settings?.hours && <p>{loc(settings.hours)}</p>}
-          <a className="footer-social" href={shopContact.facebook} target="_blank" rel="noreferrer" aria-label={t('help.facebook')}>
-            <IconFacebook />
+          <a className="footer-social" href={shopContact.instagram} target="_blank" rel="noreferrer" aria-label={t('help.instagram')}>
+            <IconInstagram />
           </a>
         </div>
       </div>

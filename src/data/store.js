@@ -8,7 +8,6 @@ export async function createShopOrder(order) {
     wilaya: order.wilaya,
     commune: order.commune,
     delivery: order.delivery,
-    note: order.note,
     consent: order.consent === true,
     website: order.website || '',
     startedAt: order.startedAt,
@@ -63,18 +62,6 @@ export async function saveOrderItems(id, items) {
 
 export async function deleteOrder(id) {
   return callApi('admin.order.delete', { id })
-}
-
-export async function createOrderNote(orderId, text) {
-  return callApi('admin.note.create', { orderId, text })
-}
-
-export async function setOrderNoteHandled(orderId, noteId, handled) {
-  return callApi('admin.note.handled', { orderId, noteId, handled })
-}
-
-export async function deleteOrderNote(orderId, noteId) {
-  return callApi('admin.note.delete', { orderId, noteId })
 }
 
 export async function saveStaffMember(staff) {

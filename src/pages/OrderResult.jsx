@@ -1,32 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
-import { deliveryKey, formatPrice, productCover, shopImageSrc } from '../data/catalog.js'
+import { useEffect, useState } from 'react'
+import { deliveryKey, formatPrice, productCover, shopContact, shopImageSrc } from '../data/catalog.js'
 import { orderDeliveryPrice } from '../data/delivery.js'
 import { orderCommuneLabel, orderWilayaLabel } from '../data/locations.js'
-import { callApi } from '../lib/api.js'
 import { useLang } from '../lib/i18n.js'
+import { callApi } from '../lib/api.js'
 import { isolateLtr } from '../components/PhoneText.jsx'
 
-export default function OrderResult({ order, lookup = false }) {
+export default function OrderResult({ order }) {
   const { t, loc, lang } = useLang()
   const [current, setCurrent] = useState(order)
-  const loadedLang = useRef(lang)
 
   useEffect(() => {
     setCurrent(order)
   }, [order])
-
-  useEffect(() => {
-    if (!order?.id || !order?.phone) return undefined
-    if (loadedLang.current === lang) return undefined
-    loadedLang.current = lang
-    let cancelled = false
-    callApi('shop.order.receipt', { id: order.id, phone: order.phone }).then((result) => {
-      if (!cancelled && result.ok && result.payload?.order) setCurrent(result.payload.order)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [lang, order?.id, order?.phone])
 
   const needsImages = Boolean(current?.items?.some((item) => !item.image && item.productId))
 
@@ -74,9 +60,6 @@ export default function OrderResult({ order, lookup = false }) {
             <a className="btn btn-dark" href="#/boutique">
               {t('cart.shop')}
             </a>
-            <a className="btn btn-soft" href="#/commande/suivi">
-              {t('lookup.title')}
-            </a>
           </div>
         </section>
       </main>
@@ -87,9 +70,9 @@ export default function OrderResult({ order, lookup = false }) {
     <main className="page result-page">
       <section className="result-hero">
         <div className="wrap result-hero-inner">
-          <p className="eyebrow">{lookup ? t('lookup.eyebrow') : t('result.received')}</p>
-          <h1>{lookup ? view.id : t('result.thanks', { name: view.customer })}</h1>
-          <p>{lookup ? t('lookup.found', { status: view.status ? t(`status.${view.status}`) : t('status.Nouvelle') }) : t('result.noted', { id: view.id, phone: isolateLtr(view.phone) })}</p>
+          <p className="eyebrow">{t('result.received')}</p>
+          <h1>{t('result.thanks', { name: view.customer })}</h1>
+          <p>{t('result.noted', { id: view.id, phone: isolateLtr(view.phone) })}</p>
         </div>
       </section>
 
@@ -146,11 +129,8 @@ export default function OrderResult({ order, lookup = false }) {
           <a className="btn btn-dark" href="#/boutique">
             {t('result.continue')}
           </a>
-          <a className="btn btn-soft" href="#/commande/suivi">
-            {t('lookup.title')}
-          </a>
-          <a className="text-link" href="https://www.facebook.com/share/1AXd2NK8N1/?mibextid=wwXIfr" target="_blank" rel="noreferrer">
-            {t('result.facebook')}
+          <a className="text-link" href={shopContact.instagram} target="_blank" rel="noreferrer">
+            {t('result.instagram')}
           </a>
         </div>
       </section>

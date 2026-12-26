@@ -233,7 +233,7 @@ export const defaultProducts = [
 ]
 
 export const shopContact = {
-  facebook: 'https://www.facebook.com/share/1AXd2NK8N1/?mibextid=wwXIfr',
+  instagram: 'https://www.instagram.com/dido.shop35',
 }
 
 export function smallImageSrc(url) {

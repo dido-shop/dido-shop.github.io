@@ -22,7 +22,7 @@ import DeliveryChoices from '../components/DeliveryChoices.jsx'
 import QtyStepper from '../components/QtyStepper.jsx'
 import { IconTrash } from '../components/Icons.jsx'
 import OrderGuardFields from '../components/OrderGuardFields.jsx'
-import { cleanCustomerName, isCustomerName, MAX_NOTE } from '../data/orderGuard.js'
+import { cleanCustomerName, isCustomerName } from '../data/orderGuard.js'
 
 export default function Checkout({
   cart,
@@ -42,7 +42,6 @@ export default function Checkout({
     wilaya: '',
     commune: '',
     delivery: 'home',
-    note: '',
     website: '',
   })
   const [startedAt] = useState(() => Date.now())
@@ -71,7 +70,7 @@ export default function Checkout({
   const quotedDelivery = deliveryQuote(form.wilaya, form.delivery, packages)
   const deliveryPrice = quotedDelivery ?? 0
   const total = subtotal + deliveryPrice
-  const detailsReady = Boolean(form.name.trim() && isDzPhone(form.phone) && wilaya && commune)
+  const detailsReady = Boolean(isCustomerName(form.name) && isDzPhone(form.phone) && wilaya && commune)
   const confirmReady =
     detailsReady && consent && quotedDelivery != null && unavailableLines.length === 0 && settings?.shopOpen !== false
 
@@ -106,10 +105,6 @@ export default function Checkout({
       setError(t('checkout.errName'))
       return
     }
-    if (form.note.trim().length > MAX_NOTE) {
-      setError(t('checkout.errNote'))
-      return
-    }
     if (!isDzPhone(form.phone)) {
       setError(t('checkout.errPhone'))
       return
@@ -134,7 +129,6 @@ export default function Checkout({
       wilaya: wilaya.name,
       commune: commune.name,
       delivery: form.delivery === 'home' ? 'À domicile' : 'Au bureau',
-      note: form.note.trim(),
       items: availableLines.map((line) => ({
         productId: line.product.id,
         colorId: line.colorId,
@@ -207,6 +201,7 @@ export default function Checkout({
               {t('checkout.name')}
               <input value={form.name} onChange={(event) => update('name', event.target.value)} autoComplete="name" />
             </label>
+            {form.name.trim() && !isCustomerName(form.name) && <p className="form-error">{t('checkout.errName')}</p>}
             <label>
               {t('checkout.phone')}
               <input
@@ -234,10 +229,6 @@ export default function Checkout({
               onChange={(mode) => update('delivery', mode)}
             />
 
-            <label>
-              {t('checkout.note')}
-              <textarea rows="2" maxLength={MAX_NOTE} value={form.note} onChange={(event) => update('note', event.target.value)} />
-            </label>
             <OrderGuardFields website={form.website} onWebsite={(value) => update('website', value)} />
 
             <div className="consent-box">
@@ -343,11 +334,11 @@ export default function Checkout({
             </div>
             <div className="summary-row">
               <span>{t('checkout.delivery')}</span>
-              <strong>{quotedDelivery == null ? t('checkout.unavailableShort') : formatPrice(deliveryPrice, lang)}</strong>
+              <strong>{quotedDelivery == null ? t(form.wilaya ? 'checkout.chooseOtherMode' : 'checkout.notSelectedYet') : formatPrice(deliveryPrice, lang)}</strong>
             </div>
             <div className="summary-row total">
               <span>{t('checkout.total')}</span>
-              <strong>{quotedDelivery == null ? t('checkout.unavailableShort') : formatPrice(total, lang)}</strong>
+              <strong>{quotedDelivery == null ? t(form.wilaya ? 'checkout.chooseOtherMode' : 'checkout.notSelectedYet') : formatPrice(total, lang)}</strong>
             </div>
           </aside>
         </div>

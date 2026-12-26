@@ -32,7 +32,7 @@ export default function Help({ page, settings }) {
       blocks: [
         [t('help.exchange'), t('help.exchangeText')],
         [t('help.return'), t('help.returnText')],
-        [t('help.contact'), t('help.contactFacebook')],
+        [t('help.contact'), t('help.contactInstagram')],
       ],
     },
     faq: {
@@ -52,9 +52,9 @@ export default function Help({ page, settings }) {
       intro: t('help.contactIntro'),
       blocks: [
         [
-          t('help.facebook'),
-          <a key="facebook" href={shopContact.facebook} target="_blank" rel="noreferrer">
-            {t('help.facebookOpen')}
+          t('help.instagram'),
+          <a key="instagram" href={shopContact.instagram} target="_blank" rel="noreferrer">
+            {t('help.instagramOpen')}
           </a>,
         ],
         [t('help.hours'), loc(settings.hours) || t('help.hoursFallback')],

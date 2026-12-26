@@ -24,7 +24,7 @@ import DeliveryChoices from '../components/DeliveryChoices.jsx'
 import { navigate } from '../lib/route.js'
 import { useLang } from '../lib/i18n.js'
 import OrderGuardFields from '../components/OrderGuardFields.jsx'
-import { cleanCustomerName, isCustomerName, MAX_NOTE } from '../data/orderGuard.js'
+import { cleanCustomerName, isCustomerName } from '../data/orderGuard.js'
 
 gsap.registerPlugin(useGSAP)
 
@@ -398,7 +398,6 @@ function ProductOrderForm({
     wilaya: '',
     commune: '',
     delivery: 'home',
-    note: '',
     website: '',
   })
   const [startedAt] = useState(() => Date.now())
@@ -413,7 +412,7 @@ function ProductOrderForm({
   const quotedDelivery = deliveryQuote(form.wilaya, form.delivery, packages)
   const deliveryPrice = quotedDelivery ?? 0
   const total = subtotal + deliveryPrice
-  const detailsReady = Boolean(form.name.trim() && isDzPhone(form.phone) && wilaya && commune)
+  const detailsReady = Boolean(isCustomerName(form.name) && isDzPhone(form.phone) && wilaya && commune)
   const confirmReady = detailsReady && consent && quotedDelivery != null && !locked && Boolean(size)
 
   function update(field, value) {
@@ -443,10 +442,6 @@ function ProductOrderForm({
       setFormError(t('checkout.errName'))
       return
     }
-    if (form.note.trim().length > MAX_NOTE) {
-      setFormError(t('checkout.errNote'))
-      return
-    }
     if (!isDzPhone(form.phone)) {
       setFormError(t('checkout.errPhone'))
       return
@@ -471,7 +466,6 @@ function ProductOrderForm({
       wilaya: wilaya.name,
       commune: commune.name,
       delivery: form.delivery === 'home' ? 'À domicile' : 'Au bureau',
-      note: form.note.trim(),
       items: [
         {
           productId: product.id,
@@ -564,11 +558,11 @@ function ProductOrderForm({
         </div>
         <div className="summary-row">
           <span>{t('checkout.delivery')}</span>
-          <strong>{quotedDelivery == null ? t('checkout.unavailableShort') : formatPrice(deliveryPrice, lang)}</strong>
+          <strong>{quotedDelivery == null ? t(form.wilaya ? 'checkout.chooseOtherMode' : 'checkout.notSelectedYet') : formatPrice(deliveryPrice, lang)}</strong>
         </div>
         <div className="summary-row total">
           <span>{t('checkout.total')}</span>
-          <strong>{quotedDelivery == null ? t('checkout.unavailableShort') : formatPrice(total, lang)}</strong>
+          <strong>{quotedDelivery == null ? t(form.wilaya ? 'checkout.chooseOtherMode' : 'checkout.notSelectedYet') : formatPrice(total, lang)}</strong>
         </div>
       </div>
 
@@ -579,6 +573,7 @@ function ProductOrderForm({
         {t('checkout.name')}
         <input value={form.name} onChange={(event) => update('name', event.target.value)} autoComplete="name" disabled={locked} />
       </label>
+      {form.name.trim() && !isCustomerName(form.name) && <p className="form-error">{t('checkout.errName')}</p>}
       <label>
         {t('checkout.phone')}
         <input
@@ -601,10 +596,6 @@ function ProductOrderForm({
         disabled={locked}
         onChange={(mode) => update('delivery', mode)}
       />
-      <label>
-        {t('checkout.note')}
-        <textarea rows="2" maxLength={MAX_NOTE} value={form.note} onChange={(event) => update('note', event.target.value)} disabled={locked} />
-      </label>
       <OrderGuardFields website={form.website} onWebsite={(value) => update('website', value)} />
       <div className="consent-box">
         <span className="field-label">{t('checkout.consentTitle')}</span>
