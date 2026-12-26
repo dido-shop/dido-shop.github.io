@@ -1,0 +1,16 @@
+{
+  "name": "Dido Shop",
+  "short_name": "Dido",
+  "start_url": "./#/admin",
+  "display": "standalone",
+  "background_color": "#fffaf8",
+  "theme_color": "#1d1614",
+  "icons": [
+    {
+      "src": "./logo.webp",
+      "sizes": "192x192",
+      "type": "image/webp",
+      "purpose": "any"
+    }
+  ]
+}

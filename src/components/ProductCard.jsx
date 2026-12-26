@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import gsap from 'gsap'
 import { useGSAP } from '@gsap/react'
 import { formatPrice, productCover, productFlags, shopImageSrc } from '../data/catalog.js'
+import { navigate } from '../lib/route.js'
 import { useLang } from '../lib/i18n.js'
 import QtyStepper from './QtyStepper.jsx'
 import VariantSheet from './VariantSheet.jsx'
@@ -83,7 +84,7 @@ export default function ProductCard({
               disabled={!canAdd}
               onClick={() => setSheetOpen(true)}
             >
-              {canAdd ? t('card.add') : t('card.closed')}
+              {canAdd ? t('card.buy') : t('card.closed')}
             </button>
           )}
         </div>
@@ -96,6 +97,10 @@ export default function ProductCard({
           onConfirm={({ size, colorId }) => {
             onAddToCart(product, size, 1, colorId)
             setSheetOpen(false)
+          }}
+          onBuyNow={({ size, colorId }) => {
+            setSheetOpen(false)
+            navigate(`/produit/${product.id}?couleur=${encodeURIComponent(colorId)}&taille=${encodeURIComponent(size)}&commander=1`)
           }}
         />
       )}

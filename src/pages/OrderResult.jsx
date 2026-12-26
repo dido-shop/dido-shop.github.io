@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { deliveryKey, formatPrice } from '../data/catalog.js'
+import { deliveryKey, formatPrice, productCover, shopImageSrc } from '../data/catalog.js'
+import { orderDeliveryPrice } from '../data/delivery.js'
 import { orderCommuneLabel, orderWilayaLabel } from '../data/locations.js'
 import { callApi } from '../lib/api.js'
 import { useLang } from '../lib/i18n.js'
 import { isolateLtr } from '../components/PhoneText.jsx'
 
-export default function OrderResult({ order }) {
+export default function OrderResult({ order, lookup = false }) {
   const { t, loc, lang } = useLang()
   const [current, setCurrent] = useState(order)
   const loadedLang = useRef(lang)
@@ -27,7 +28,40 @@ export default function OrderResult({ order }) {
     }
   }, [lang, order?.id, order?.phone])
 
+  const needsImages = Boolean(current?.items?.some((item) => !item.image && item.productId))
+
+  useEffect(() => {
+    if (!needsImages) return undefined
+    const productIds = [...new Set((current?.items || []).map((item) => item.productId).filter(Boolean))]
+    if (!productIds.length) return undefined
+    let cancelled = false
+    callApi('shop.cart', { productIds }).then((result) => {
+      if (cancelled || !result.ok) return
+      const products = Array.isArray(result.payload?.products) ? result.payload.products : []
+      const byId = new Map(products.map((product) => [product.id, product]))
+      setCurrent((orderView) => {
+        if (!orderView) return orderView
+        return {
+          ...orderView,
+          items: (orderView.items || []).map((item) => {
+            const product = byId.get(item.productId)
+            if (!product) return item
+            return { ...item, image: item.image || shopImageSrc(productCover(product, item.colorId).image, 240) }
+          }),
+        }
+      })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [current?.id, needsImages])
+
   const view = current || order
+  const packages = Number(view?.packages || 1)
+  const subtotal = Number(view?.subtotal || 0)
+  const quotedDelivery = view ? orderDeliveryPrice(view, packages) : null
+  const deliveryPrice = quotedDelivery ?? Number(view?.deliveryPrice || 0)
+  const total = quotedDelivery == null ? Number(view?.total || subtotal) : subtotal + deliveryPrice
 
   if (!view) {
     return (
@@ -40,6 +74,9 @@ export default function OrderResult({ order }) {
             <a className="btn btn-dark" href="#/boutique">
               {t('cart.shop')}
             </a>
+            <a className="btn btn-soft" href="#/commande/suivi">
+              {t('lookup.title')}
+            </a>
           </div>
         </section>
       </main>
@@ -50,9 +87,9 @@ export default function OrderResult({ order }) {
     <main className="page result-page">
       <section className="result-hero">
         <div className="wrap result-hero-inner">
-          <p className="eyebrow">{t('result.received')}</p>
-          <h1>{t('result.thanks', { name: view.customer })}</h1>
-          <p>{t('result.noted', { id: view.id, phone: isolateLtr(view.phone) })}</p>
+          <p className="eyebrow">{lookup ? t('lookup.eyebrow') : t('result.received')}</p>
+          <h1>{lookup ? view.id : t('result.thanks', { name: view.customer })}</h1>
+          <p>{lookup ? t('lookup.found', { status: view.status ? t(`status.${view.status}`) : t('status.Nouvelle') }) : t('result.noted', { id: view.id, phone: isolateLtr(view.phone) })}</p>
         </div>
       </section>
 
@@ -79,10 +116,13 @@ export default function OrderResult({ order }) {
 
           <div className="result-summary">
             {(view.items || []).map((item) => (
-              <div className="summary-row" key={`${loc(item.name)}-${item.size}-${loc(item.color)}`}>
-                <span>
-                  {loc(item.name)}
-                  {loc(item.color) ? ` · ${loc(item.color)}` : ''} · {item.size} × {item.qty}
+              <div className="summary-row result-item" key={`${loc(item.name)}-${item.size}-${loc(item.color)}`}>
+                <span className="result-item-main">
+                  {item.image ? <img src={item.image} alt="" /> : null}
+                  <span>
+                    {loc(item.name)}
+                    {loc(item.color) ? ` · ${loc(item.color)}` : ''} · {item.size} × {item.qty}
+                  </span>
                 </span>
                 <strong>{formatPrice(item.price * item.qty, lang)}</strong>
               </div>
@@ -95,16 +135,22 @@ export default function OrderResult({ order }) {
             ) : null}
             <div className="summary-row">
               <span>{t('result.delivery')}</span>
-              <strong>{formatPrice(view.deliveryPrice, lang)}</strong>
+              <strong>{formatPrice(deliveryPrice, lang)}</strong>
             </div>
             <div className="summary-row total">
               <span>{t('result.total')}</span>
-              <strong>{formatPrice(view.total, lang)}</strong>
+              <strong>{formatPrice(total, lang)}</strong>
             </div>
           </div>
 
           <a className="btn btn-dark" href="#/boutique">
             {t('result.continue')}
+          </a>
+          <a className="btn btn-soft" href="#/commande/suivi">
+            {t('lookup.title')}
+          </a>
+          <a className="text-link" href="https://www.facebook.com/share/1AXd2NK8N1/?mibextid=wwXIfr" target="_blank" rel="noreferrer">
+            {t('result.facebook')}
           </a>
         </div>
       </section>

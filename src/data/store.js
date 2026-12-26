@@ -9,6 +9,9 @@ export async function createShopOrder(order) {
     commune: order.commune,
     delivery: order.delivery,
     note: order.note,
+    consent: order.consent === true,
+    website: order.website || '',
+    startedAt: order.startedAt,
     items: (order.items || []).map((item) => ({
       productId: item.productId,
       colorId: item.colorId,
@@ -30,12 +33,20 @@ export async function deleteProduct(id) {
   return callApi('admin.product.delete', { id })
 }
 
+export async function moveProduct(id, direction) {
+  return callApi('admin.product.move', { id, direction })
+}
+
 export async function saveCategory(category) {
   return callApi('admin.category.save', { category })
 }
 
 export async function deleteCategory(id) {
   return callApi('admin.category.delete', { id })
+}
+
+export async function moveCategory(id, direction) {
+  return callApi('admin.category.move', { id, direction })
 }
 
 export async function saveSettings(settings) {

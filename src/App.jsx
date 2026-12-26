@@ -12,7 +12,10 @@ import Product from './pages/Product.jsx'
 import Checkout from './pages/Checkout.jsx'
 import OrderResult from './pages/OrderResult.jsx'
 import Help from './pages/Help.jsx'
+import NotFound from './pages/NotFound.jsx'
+import OrderLookup from './pages/OrderLookup.jsx'
 import AdminApp from './admin/AdminApp.jsx'
+import { ShopPageSkeleton } from './components/Skeleton.jsx'
 import { useHashRoute } from './lib/route.js'
 import { createShopOrder } from './data/store.js'
 import { callApi, publicErrorMessage } from './lib/api.js'
@@ -20,9 +23,25 @@ import { stampNewOrder } from './data/orderFlow.js'
 import { getProduct } from './data/catalog.js'
 import { useLang } from './lib/i18n.js'
 import { useApi } from './lib/useApi.js'
+import { MAX_LINE_QTY } from './data/orderGuard.js'
 
 const CART_LANG_KEY = 'dido-cart-lang'
 const SETTINGS_KEY = 'dido-settings'
+
+function orderErrorMessage(message, t) {
+  const keys = {
+    'Too many requests': 'checkout.errRate',
+    'Please wait before placing another order': 'checkout.errCooldown',
+    'Too many open orders': 'checkout.errOpenOrders',
+    'Invalid customer name': 'checkout.errName',
+    'Note is too long': 'checkout.errNote',
+    'Quantity is too high': 'checkout.errQty',
+    'Consent is required': 'checkout.errConsent',
+    'Order could not be accepted': 'checkout.errRejected',
+  }
+  if (keys[message]) return t(keys[message])
+  return publicErrorMessage(message, t) || t('checkout.errDetails')
+}
 
 function readLastOrder() {
   try {
@@ -83,8 +102,6 @@ function snapshotProduct(product) {
 function settingsFromHome(payload) {
   if (!payload) return null
   return {
-    homePrice: payload.delivery_prices?.home ?? 800,
-    deskPrice: payload.delivery_prices?.desk ?? 600,
     hours: payload.hours || '',
     heroKicker: payload.hero_section?.kicker || '',
     heroTitle: payload.hero_section?.title || '',
@@ -120,6 +137,7 @@ function pageMeta(path, params, products, categories, t, loc) {
   if (path === '/commande') return { title: t('title.checkout'), description: t('desc.checkout') }
   if (path === '/panier') return { title: t('title.checkout'), description: t('desc.cart') }
   if (path === '/commande/confirmation') return { title: t('title.confirm'), description: t('desc.confirm') }
+  if (path === '/commande/suivi') return { title: t('title.named', { name: t('lookup.title') }), description: t('lookup.intro') }
   if (path === '/boutique') {
     const categoryId = params.get('categorie')
     const category = (categories || []).find((item) => item.id === categoryId)
@@ -146,10 +164,14 @@ function pageMeta(path, params, products, categories, t, loc) {
       faq: 'help.faqIntro',
       contact: 'help.contactIntro',
     }
+    if (!titles[page]) return { title: t('missing.title'), description: t('missing.text') }
     return {
-      title: t('title.named', { name: t(titles[page] || 'title.help') }),
-      description: t(intros[page] || 'title.desc'),
+      title: t('title.named', { name: t(titles[page]) }),
+      description: t(intros[page]),
     }
+  }
+  if (path !== '/' && path !== '') {
+    return { title: t('missing.title'), description: t('missing.text') }
   }
   return { title: t('title.home'), description: t('title.desc') }
 }
@@ -168,7 +190,7 @@ function readCart() {
       productId: line.productId,
       size: line.size || 'M',
       colorId: line.colorId || '',
-      qty: line.qty || 1,
+      qty: Math.min(MAX_LINE_QTY, Math.max(1, Number(line.qty) || 1)),
       product: snapshotProduct(line.product),
     }))
   } catch {
@@ -228,10 +250,13 @@ export default function App() {
   const isHome = pagePath === '/' || pagePath === ''
 
   const homeReq = useApi('shop.home', {}, [lang], isHome && !isAdmin)
+  const featuredReq = useApi('shop.products', { page: 1 }, [lang], isHome && !isAdmin)
+  const shopQuery = pageParams.get('q') || ''
+  const shopSort = pageParams.get('tri') || ''
   const productsReq = useApi(
     'shop.products',
-    { page: pageNumber, category: categoryId },
-    [lang, pageNumber, categoryId],
+    { page: pageNumber, category: categoryId, query: shopQuery, sort: shopSort },
+    [lang, pageNumber, categoryId, shopQuery, shopSort],
     pagePath === '/boutique',
   )
   const categoriesReq = useApi('shop.categories', { page: pageNumber }, [lang, pageNumber], pagePath === '/categories')
@@ -244,7 +269,7 @@ export default function App() {
     (pagePath.startsWith('/aide/') ||
       pagePath === '/boutique' ||
       pagePath === '/categories' ||
-      ((cartOpen || pagePath === '/commande') && settingsLangChanged))
+      ((cartOpen || pagePath === '/commande' || Boolean(productId)) && settingsLangChanged))
   const settingsReq = useApi('shop.settings', {}, [lang], settingsNeeded && !settingsInMemory)
 
   useEffect(() => {
@@ -257,8 +282,6 @@ export default function App() {
 
   const rememberedSettings = settingsMemory?.settings || null
   const settings = {
-    homePrice: 800,
-    deskPrice: 600,
     hours: '',
     shopOpen: true,
     ...(rememberedSettings || {}),
@@ -381,11 +404,14 @@ export default function App() {
     const metaProducts = productReq.payload?.product ? [productReq.payload.product] : productsReq.payload?.products || homeReq.payload?.products?.products || []
     const metaCategories = categoriesReq.payload?.categories || homeReq.payload?.categories?.categories || []
     const meta = pageMeta(metaPath, metaParams, metaProducts, metaCategories, t, loc)
+    const productImage = productReq.payload?.product?.colors?.[0]?.image || ''
     document.title = meta.title
     setMeta('description', meta.description)
     setMeta('robots', 'index, follow')
     setMeta('og:title', meta.title, 'property')
     setMeta('og:description', meta.description, 'property')
+    setMeta('og:image', productImage || 'https://dido-shop.github.io/collection-banner.webp', 'property')
+    setMeta('og:url', `https://dido-shop.github.io/${route.path === '/' ? '' : `#${route.path}`}`, 'property')
   }, [route, t, loc, lang, productReq.payload, productsReq.payload, categoriesReq.payload, homeReq.payload])
 
   function flash(message) {
@@ -410,10 +436,10 @@ export default function App() {
     setCart((current) => {
       const index = current.findIndex((line) => sameCombo(line, product.id, size, chosenColor))
       if (index === -1) {
-        return [...current, { lineId: makeLineId(), productId: product.id, size, colorId: chosenColor, qty, product: snapshot }]
+        return [...current, { lineId: makeLineId(), productId: product.id, size, colorId: chosenColor, qty: Math.min(MAX_LINE_QTY, qty), product: snapshot }]
       }
       return current.map((line, lineIndex) =>
-        lineIndex === index ? { ...line, qty: line.qty + qty, product: snapshot || line.product } : line,
+        lineIndex === index ? { ...line, qty: Math.min(MAX_LINE_QTY, line.qty + qty), product: snapshot || line.product } : line,
       )
     })
     setCartPulse((pulse) => pulse + 1)
@@ -425,7 +451,7 @@ export default function App() {
       removeLine(lineId)
       return
     }
-    setCart((current) => current.map((line) => (line.lineId === lineId ? { ...line, qty } : line)))
+    setCart((current) => current.map((line) => (line.lineId === lineId ? { ...line, qty: Math.min(MAX_LINE_QTY, qty) } : line)))
   }
 
   function removeLine(lineId) {
@@ -473,13 +499,13 @@ export default function App() {
     flash(t('toast.dup', { name: loc(product.name) }))
   }
 
-  async function placeOrder(order) {
+  async function placeOrder(order, options = {}) {
     const result = await createShopOrder(order)
     const saved = result.payload || {}
     const savedOrder = saved.order || {}
     const id = saved.id || savedOrder.id
     if (!result.ok || !id) {
-      flash(result.message || t('checkout.errDetails'))
+      flash(orderErrorMessage(result.message, t))
       return false
     }
     const confirmedItems = Array.isArray(saved.items) ? saved.items : savedOrder.items
@@ -489,19 +515,21 @@ export default function App() {
       status: saved.status || savedOrder.status || 'Nouvelle',
       subtotal: saved.subtotal ?? savedOrder.subtotal ?? order.subtotal,
       packages: saved.packages ?? savedOrder.packages ?? order.packages,
-      deliveryPrice: saved.deliveryPrice ?? savedOrder.deliveryPrice ?? order.deliveryPrice,
-      total: saved.total ?? savedOrder.total ?? order.total,
+      deliveryPrice: order.deliveryPrice,
+      total: order.total,
       items: (order.items || []).map((item, index) => {
         const confirmed = confirmedItems?.[index]
         if (!confirmed || confirmed.price == null) return item
-        return { ...item, price: confirmed.price }
+        return { ...item, price: confirmed.price, image: item.image || confirmed.image }
       }),
     })
     setLastOrder(stamped)
     sessionStorage.setItem('dido-order', JSON.stringify(stamped))
     localStorage.setItem('dido-order', JSON.stringify(stamped))
-    setCart([])
-    setCartOpen(false)
+    if (options.clearCart !== false) {
+      setCart([])
+      setCartOpen(false)
+    }
     return true
   }
 
@@ -523,7 +551,7 @@ export default function App() {
   }
 
   const activeReq = isHome
-    ? homeReq
+    ? { loading: homeReq.loading || featuredReq.loading, error: homeReq.error }
     : pagePath === '/boutique'
       ? productsReq
       : pagePath === '/categories'
@@ -539,12 +567,25 @@ export default function App() {
   if (activeReq.loading) {
     return (
       <div className="app-shell">
-        <BootLoader leaving={bootLeaving} onHidden={() => setBooting(false)} />
+        {booting && <BootLoader leaving={bootLeaving} onHidden={() => setBooting(false)} />}
+        <Header cartCount={cartCount} cartPulse={cartPulse} onOpenCart={() => setCartOpen(true)} />
+        <ShopPageSkeleton title={!isHome} />
+        <Footer settings={settings} onOpenCart={() => setCartOpen(true)} />
+        <CartDrawer
+          open={cartOpen}
+          cart={cart}
+          products={lookupProducts}
+          settings={settings}
+          onClose={() => setCartOpen(false)}
+          onSetLineQty={setLineQty}
+          onRemove={removeLine}
+          onUpdateVariant={updateLineVariant}
+        />
       </div>
     )
   }
 
-  if (activeReq.error) {
+  if (activeReq.error && !pagePath.startsWith('/produit/')) {
     return (
       <div className="app-shell">
         <Header cartCount={cartCount} cartPulse={cartPulse} onOpenCart={() => setCartOpen(true)} />
@@ -555,6 +596,7 @@ export default function App() {
             </div>
           </section>
         </main>
+        <Footer settings={settings} onOpenCart={() => setCartOpen(true)} />
       </div>
     )
   }
@@ -571,7 +613,7 @@ export default function App() {
   let page = (
     <Home
       categories={homeReq.payload?.categories?.categories || []}
-      products={homeReq.payload?.products?.products || []}
+      products={featuredReq.payload?.products || homeReq.payload?.products?.products || []}
       settings={settings}
       availableCount={homeReq.payload?.products?.Item_count || 0}
       categoryCount={homeReq.payload?.categories?.Item_count || 0}
@@ -586,6 +628,8 @@ export default function App() {
         page={productsReq.payload?.page || pageNumber}
         pageCount={productsReq.payload?.page_count || 1}
         products={productsReq.payload?.products || []}
+        query={shopQuery}
+        sort={shopSort}
         {...cardProps}
       />
     )
@@ -606,8 +650,13 @@ export default function App() {
         related={productReq.payload?.product?.id === pagePath.split('/')[2] ? productReq.payload?.related || [] : []}
         loading={productReq.loading}
         shopOpen={settings.shopOpen !== false}
+        settings={settings}
+        intentColor={pageParams.get('couleur') || ''}
+        intentSize={pageParams.get('taille') || ''}
+        openOrder={pageParams.get('commander') === '1'}
         onAddToCart={handleAddToCart}
         onOpenCart={() => setCartOpen(true)}
+        onPlaceOrder={(order) => placeOrder(order, { clearCart: false })}
         {...cardProps}
       />
     )
@@ -626,8 +675,12 @@ export default function App() {
     )
   } else if (pagePath === '/commande/confirmation') {
     page = <OrderResult order={lastOrder} />
+  } else if (pagePath === '/commande/suivi') {
+    page = <OrderLookup />
   } else if (pagePath.startsWith('/aide/')) {
     page = <Help page={pagePath.split('/')[2]} settings={settings} />
+  } else if (pagePath !== '/' && pagePath !== '') {
+    page = <NotFound />
   }
 
   return (

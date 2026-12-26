@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import gsap from 'gsap'
 import { useGSAP } from '@gsap/react'
-import { filterProducts, formatPrice, shopCategories, shopImageSrc } from '../data/catalog.js'
+import { filterProducts, shopCategories, shopImageSrc } from '../data/catalog.js'
 import ProductCard from '../components/ProductCard.jsx'
 import { IconCash, IconChat, IconReturn, IconTruck } from '../components/Icons.jsx'
 import { useLang } from '../lib/i18n.js'
@@ -21,12 +21,21 @@ export default function Home({
   onRemoveProduct,
   onOpenCart,
 }) {
-  const { t, loc, lang } = useLang()
+  const { t, loc } = useLang()
   const pageRef = useRef(null)
   const listedCategories = Number.isFinite(categoryCount) ? categories : shopCategories(categories, products)
   const visibleCategories = listedCategories.slice(0, 4)
   const availableProducts = filterProducts(products)
-  const featured = Number.isFinite(availableCount) ? products.slice(0, 4) : availableProducts.slice(0, 4)
+  const ranked = [...(Number.isFinite(availableCount) ? products : availableProducts)].sort((left, right) => {
+    const rank = (product) => {
+      const flags = product.flags || []
+      if (flags.includes('Best-seller')) return 0
+      if (flags.includes('Nouveauté')) return 1
+      return 2
+    }
+    return rank(left) - rank(right)
+  })
+  const featured = ranked.slice(0, 4)
   const totalAvailable = Number.isFinite(availableCount) ? availableCount : availableProducts.length
   const totalCategories = Number.isFinite(categoryCount) ? categoryCount : listedCategories.length
 
@@ -167,12 +176,7 @@ export default function Home({
                 <IconTruck />
               </span>
               <h3>{t('benefit.ship')}</h3>
-              <p>
-                {t('benefit.shipText', {
-                  home: formatPrice(settings.homePrice, lang),
-                  desk: formatPrice(settings.deskPrice, lang),
-                })}
-              </p>
+              <p>{t('benefit.shipText')}</p>
             </article>
             <article>
               <span className="benefit-icon">

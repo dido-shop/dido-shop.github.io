@@ -2,6 +2,19 @@ import { CODES, fail, ok, pagePayload } from './envelope.ts'
 import { smallImageUrl } from './images.ts'
 import { asI18n, localize, pageRange, readLang, readPage, type I18n, type Lang } from './lang.ts'
 import locations from './locations.json' with { type: 'json' }
+import {
+  cleanCustomerName,
+  consentGiven,
+  customerNameError,
+  formTimingError,
+  honeypotFilled,
+  MAX_LINE_QTY,
+  MAX_ORDER_PIECES,
+  noteError,
+  orderAbuseError,
+  readRequestMeta,
+} from './guard.ts'
+import { notifyStaff } from './push.ts'
 
 type Json = Record<string, unknown>
 type Coeff = { num: number; den: number }
@@ -55,8 +68,6 @@ type ProductRow = {
 
 type SettingsRow = {
   id: number
-  home_price: number
-  desk_price: number
   hours: unknown
   hero_kicker: unknown
   hero_title: unknown
@@ -94,8 +105,6 @@ type ShopCategory = {
 }
 
 type ShopSettings = {
-  homePrice: number
-  deskPrice: number
   hours: I18n
   heroKicker: I18n
   heroTitle: I18n
@@ -117,7 +126,7 @@ type Commune = { w: string; fr: string; en: string; ar: string }
 const WILAYAS = (locations as { wilayas: Wilaya[] }).wilayas
 const COMMUNES = (locations as { communes: Commune[] }).communes
 
-export async function handleShop(action: string, body: Json, supabaseAdmin: SupabaseAdmin) {
+export async function handleShop(action: string, body: Json, supabaseAdmin: SupabaseAdmin, req: Request) {
   const payload = body && typeof body === 'object' ? body : {}
   const lang = readLang(payload.lang)
   try {
@@ -135,7 +144,7 @@ export async function handleShop(action: string, body: Json, supabaseAdmin: Supa
       case 'shop.settings':
         return await shopSettings(supabaseAdmin, lang)
       case 'shop.order.create':
-        return await shopOrderCreate(payload, supabaseAdmin)
+        return await shopOrderCreate(payload, supabaseAdmin, req)
       case 'shop.order.receipt':
         return await shopOrderReceipt(payload, supabaseAdmin, lang)
       default:
@@ -156,7 +165,7 @@ async function shopHome(supabaseAdmin: SupabaseAdmin, lang: Lang) {
 
   const featured = await loadProductsByIds(
     supabaseAdmin,
-    availableMeta.slice(0, 4).map((product) => product.id),
+    featuredProductIds(availableMeta),
   )
   const listedCategories = shopCategoriesFromMeta(categories, availableMeta)
 
@@ -175,10 +184,6 @@ async function shopHome(supabaseAdmin: SupabaseAdmin, lang: Lang) {
       categories: listedCategories.slice(0, 4).map((category) => slimCategory(category, lang)),
       Item_count: listedCategories.length,
     },
-    delivery_prices: {
-      home: settings.homePrice,
-      desk: settings.deskPrice,
-    },
     shop_open: settings.shopOpen,
     hours: localize(settings.hours, lang),
   })
@@ -187,8 +192,10 @@ async function shopHome(supabaseAdmin: SupabaseAdmin, lang: Lang) {
 async function shopProducts(body: Json, supabaseAdmin: SupabaseAdmin, lang: Lang) {
   const category = typeof body.category === 'string' ? body.category.trim() : ''
   const page = readPage(body.page)
+  const query = typeof body.query === 'string' ? body.query : ''
+  const sort = typeof body.sort === 'string' ? body.sort : ''
   const [{ products, count }, categories, availableMeta] = await Promise.all([
-    loadAvailableProducts(supabaseAdmin, category, page, SHOP_PRODUCT_PAGE),
+    loadAvailableProducts(supabaseAdmin, category, page, SHOP_PRODUCT_PAGE, query, sort),
     loadCategories(supabaseAdmin),
     loadAvailableMeta(supabaseAdmin),
   ])
@@ -242,27 +249,34 @@ async function shopSettings(supabaseAdmin: SupabaseAdmin, lang: Lang) {
   if (!settings) return fail(CODES.server, 'Settings not found', 500)
   return ok({
     settings: {
-      homePrice: settings.homePrice,
-      deskPrice: settings.deskPrice,
       hours: localize(settings.hours, lang),
       shopOpen: settings.shopOpen,
     },
   })
 }
 
-async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin) {
+async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin, req: Request) {
   const settings = await loadSettings(supabaseAdmin)
   if (!settings) return fail(CODES.server, 'Settings not found', 500)
   if (!settings.shopOpen) return fail(CODES.validation, 'Shop is closed')
 
+  if (honeypotFilled(body) || formTimingError(body)) return fail(CODES.validation, 'Order could not be accepted')
+  if (!consentGiven(body)) return fail(CODES.validation, 'Consent is required')
+
   const itemsInput = Array.isArray(body.items) ? (body.items as OrderItemInput[]) : []
   if (itemsInput.length === 0) return fail(CODES.validation, 'Cart is empty')
 
-  const customer = String(body.customer ?? body.name ?? '').trim()
+  const customer = cleanCustomerName(body.customer ?? body.name)
   if (!customer) return fail(CODES.validation, 'Missing customer name')
+  const nameProblem = customerNameError(customer)
+  if (nameProblem) return fail(CODES.validation, nameProblem)
 
   const phone = normalizeDzPhone(body.phone)
   if (!isDzPhone(phone)) return fail(CODES.validation, 'Invalid phone')
+
+  const meta = readRequestMeta(req)
+  const abuse = await orderAbuseError(supabaseAdmin, phone, meta)
+  if (abuse) return fail(CODES.conflict, abuse, 429)
 
   const wilaya = resolveWilaya(body.wilayaCode ?? body.wilaya)
   const communeValue = String(body.commune ?? '').trim()
@@ -293,6 +307,7 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin) {
 
     const qty = Number(raw.qty)
     if (!Number.isInteger(qty) || qty <= 0) return fail(CODES.validation, 'Invalid quantity')
+    if (qty > MAX_LINE_QTY) return fail(CODES.validation, 'Quantity is too high')
 
     const size = String(raw.size ?? '').trim()
     if (!size || (product.sizes.length > 0 && !product.sizes.includes(size))) {
@@ -317,12 +332,14 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin) {
     })
   }
 
+  const pieces = lines.reduce((sum, line) => sum + line.qty, 0)
+  if (pieces > MAX_ORDER_PIECES) return fail(CODES.validation, 'Quantity is too high')
+
   const subtotal = lines.reduce((sum, line) => sum + line.price * line.qty, 0)
   const packages = packageCount(lines)
-  const unitPrice = delivery === 'Au bureau' ? settings.deskPrice : settings.homePrice
-  const deliveryPrice = packages * unitPrice
-  const total = subtotal + deliveryPrice
   const note = String(body.note ?? '').trim()
+  const noteProblem = noteError(note)
+  if (noteProblem) return fail(CODES.validation, noteProblem)
   const createdAt = new Date()
 
   const historyAt = createdAt.toISOString()
@@ -336,9 +353,13 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin) {
     p_note: note,
     p_subtotal: subtotal,
     p_packages: packages,
-    p_delivery_price: deliveryPrice,
-    p_total: total,
+    p_delivery_price: 0,
+    p_total: subtotal,
     p_created_at: historyAt,
+    p_client_ip: meta.clientIp,
+    p_forwarded_for: meta.forwardedFor,
+    p_user_agent: meta.userAgent,
+    p_consent: true,
     p_items: lines.map((line) => ({
       product_id: line.product.id,
       color_id: line.colorId || null,
@@ -354,13 +375,21 @@ async function shopOrderCreate(body: Json, supabaseAdmin: SupabaseAdmin) {
   }
   const orderId = String(createdId)
 
+  try {
+    await notifyStaff(supabaseAdmin, 'order', {
+      title: `Nouvelle commande ${orderId}`,
+      body: `${customer} · ${wilaya.fr}`,
+      url: `./#/admin/commandes/${orderId}`,
+    })
+  } catch {
+    /* order is already saved */
+  }
+
   return ok({
     id: orderId,
     status: 'Nouvelle',
     subtotal,
     packages,
-    deliveryPrice,
-    total,
     items: lines.map((line) => ({
       productId: line.product.id,
       colorId: line.colorId,
@@ -410,8 +439,6 @@ async function shopOrderReceipt(body: Json, supabaseAdmin: SupabaseAdmin, lang: 
       })),
       subtotal: Number(data.subtotal || 0),
       packages: Number(data.packages || 1),
-      deliveryPrice: Number(data.delivery_price || 0),
-      total: Number(data.total || 0),
       status: data.status,
       date: data.created_at ? dateIsoFrom(new Date(data.created_at)) : '',
     }),
@@ -460,23 +487,44 @@ async function loadAvailableMeta(supabaseAdmin: SupabaseAdmin): Promise<Availabl
   }))
 }
 
+function featuredProductIds(products: AvailableMeta[]) {
+  const rank = (product: AvailableMeta) => {
+    if (product.flags.includes('Best-seller')) return 0
+    if (product.flags.includes('Nouveauté')) return 1
+    return 2
+  }
+  return [...products].sort((left, right) => rank(left) - rank(right)).slice(0, 4).map((product) => product.id)
+}
+
+function cleanShopSearch(value: string) {
+  return value.replace(/[%_,]/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
 async function loadAvailableProducts(
   supabaseAdmin: SupabaseAdmin,
   categoryId: string,
   page: number,
   pageSize: number,
+  search = '',
+  sort = '',
 ): Promise<{ products: ShopProduct[]; count: number }> {
   const { from, to } = pageRange(page, pageSize)
+  const needle = cleanShopSearch(search)
   let query = supabaseAdmin
     .from('products')
     .select('*', { count: 'exact' })
     .eq('available', true)
-    .order('sort_order', { ascending: true })
-    .order('id', { ascending: true })
-    .range(from, to)
+  if (sort === 'prix-asc') query = query.order('price', { ascending: true }).order('id', { ascending: true })
+  else if (sort === 'prix-desc') query = query.order('price', { ascending: false }).order('id', { ascending: true })
+  else if (sort === 'nom') query = query.order('name->>fr', { ascending: true }).order('id', { ascending: true })
+  else query = query.order('sort_order', { ascending: true }).order('id', { ascending: true })
+  query = query.range(from, to)
   if (categoryId && categoryId !== 'tous') {
     if (categoryId === 'nouveautes') query = query.contains('flags', ['Nouveauté'])
     else query = query.eq('category_id', categoryId)
+  }
+  if (needle) {
+    query = query.or(`name->>fr.ilike.%${needle}%,name->>en.ilike.%${needle}%,name->>ar.ilike.%${needle}%,blurb->>fr.ilike.%${needle}%`)
   }
   const { data, error, count } = await query
   if (error) {
@@ -485,6 +533,9 @@ async function loadAvailableProducts(
       if (categoryId && categoryId !== 'tous') {
         if (categoryId === 'nouveautes') countQuery = countQuery.contains('flags', ['Nouveauté'])
         else countQuery = countQuery.eq('category_id', categoryId)
+      }
+      if (needle) {
+        countQuery = countQuery.or(`name->>fr.ilike.%${needle}%,name->>en.ilike.%${needle}%,name->>ar.ilike.%${needle}%,blurb->>fr.ilike.%${needle}%`)
       }
       const counted = await countQuery
       if (counted.error) throw new Error(counted.error.message || 'Could not load products')
@@ -551,8 +602,6 @@ async function attachColors(supabaseAdmin: SupabaseAdmin, rows: ProductRow[]): P
 
 function mapSettings(row: SettingsRow): ShopSettings {
   return {
-    homePrice: Number(row.home_price ?? 800),
-    deskPrice: Number(row.desk_price ?? 600),
     hours: asI18n(row.hours),
     heroKicker: asI18n(row.hero_kicker),
     heroTitle: asI18n(row.hero_title),
@@ -706,9 +755,10 @@ function resolveDelivery(value: unknown) {
 function resolveWilaya(value: unknown) {
   const raw = String(value ?? '').trim()
   if (!raw) return null
+  const padded = /^\d{1,2}$/.test(raw) ? raw.padStart(2, '0') : raw
   const needle = foldName(raw)
   return (
-    WILAYAS.find((wilaya) => wilaya.code === raw) ||
+    WILAYAS.find((wilaya) => wilaya.code === raw || wilaya.code === padded) ||
     WILAYAS.find(
       (wilaya) =>
         wilaya.fr === raw ||
@@ -730,7 +780,7 @@ function resolveCommune(wilayaCode: string, name: string) {
     COMMUNES.find(
       (commune) =>
         commune.w === wilayaCode &&
-        (foldName(commune.fr) === needle || foldName(commune.en) === needle),
+        (foldName(commune.fr) === needle || foldName(commune.en) === needle || foldName(commune.ar) === needle),
     ) ||
     null
   )
@@ -741,6 +791,7 @@ function foldName(value: string) {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }

@@ -33,6 +33,8 @@ export default function Footer({ settings, onOpenCart }) {
           <a href="#/aide/paiement">{t('footer.cod')}</a>
           <a href="#/aide/retours">{t('footer.returns')}</a>
           <a href="#/aide/faq">{t('footer.faq')}</a>
+          <a href="#/aide/contact">{t('footer.contact')}</a>
+          <a href="#/commande/suivi">{t('lookup.title')}</a>
         </div>
 
         <div>

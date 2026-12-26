@@ -12,13 +12,17 @@ import {
   productCover,
   shopImageSrc,
 } from '../data/catalog.js'
+import { deliveryQuote } from '../data/delivery.js'
 import { getCommune, getWilaya } from '../data/locations.js'
 import { navigate } from '../lib/route.js'
 import { useLang } from '../lib/i18n.js'
 import WilayaPicker from '../components/WilayaPicker.jsx'
 import CommunePicker from '../components/CommunePicker.jsx'
+import DeliveryChoices from '../components/DeliveryChoices.jsx'
 import QtyStepper from '../components/QtyStepper.jsx'
 import { IconTrash } from '../components/Icons.jsx'
+import OrderGuardFields from '../components/OrderGuardFields.jsx'
+import { cleanCustomerName, isCustomerName, MAX_NOTE } from '../data/orderGuard.js'
 
 export default function Checkout({
   cart,
@@ -39,7 +43,9 @@ export default function Checkout({
     commune: '',
     delivery: 'home',
     note: '',
+    website: '',
   })
+  const [startedAt] = useState(() => Date.now())
   const [consent, setConsent] = useState(false)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -62,11 +68,12 @@ export default function Checkout({
   const packages = packageCount(availableLines)
   const wilaya = getWilaya(form.wilaya)
   const commune = getCommune(form.wilaya, form.commune)
-  const unitDelivery = form.delivery === 'home' ? settings?.homePrice ?? 800 : settings?.deskPrice ?? 600
-  const deliveryPrice = packages * unitDelivery
+  const quotedDelivery = deliveryQuote(form.wilaya, form.delivery, packages)
+  const deliveryPrice = quotedDelivery ?? 0
   const total = subtotal + deliveryPrice
   const detailsReady = Boolean(form.name.trim() && isDzPhone(form.phone) && wilaya && commune)
-  const confirmReady = detailsReady && consent && unavailableLines.length === 0 && settings?.shopOpen !== false
+  const confirmReady =
+    detailsReady && consent && quotedDelivery != null && unavailableLines.length === 0 && settings?.shopOpen !== false
 
   function update(field, value) {
     setForm((current) => ({
@@ -95,8 +102,20 @@ export default function Checkout({
       setError(t('checkout.errDetails'))
       return
     }
+    if (!isCustomerName(form.name)) {
+      setError(t('checkout.errName'))
+      return
+    }
+    if (form.note.trim().length > MAX_NOTE) {
+      setError(t('checkout.errNote'))
+      return
+    }
     if (!isDzPhone(form.phone)) {
       setError(t('checkout.errPhone'))
+      return
+    }
+    if (quotedDelivery == null) {
+      setError(wilaya ? t('checkout.modeUnavailable') : t('checkout.needWilayaPrice'))
       return
     }
     if (!consent) {
@@ -106,7 +125,10 @@ export default function Checkout({
 
     const order = {
       id: nextOrderId(orders || []),
-      customer: form.name.trim(),
+      customer: cleanCustomerName(form.name),
+      consent: true,
+      website: form.website,
+      startedAt,
       phone: normalizeDzPhone(form.phone),
       wilayaCode: wilaya.code,
       wilaya: wilaya.name,
@@ -121,6 +143,7 @@ export default function Checkout({
         color: line.cover.color?.name || '',
         qty: line.qty,
         price: line.product.price,
+        image: shopImageSrc(line.cover.image, 240),
       })),
       subtotal,
       packages,
@@ -204,42 +227,18 @@ export default function Checkout({
               onChange={(name) => update('commune', name)}
             />
 
-            <div className="choice-block">
-              <span className="field-label">{t('checkout.mode')}</span>
-              <div className="delivery-grid">
-                <button
-                  className={`delivery-card${form.delivery === 'home' ? ' is-active' : ''}`}
-                  type="button"
-                  onClick={() => update('delivery', 'home')}
-                >
-                  <strong>{t('checkout.home')}</strong>
-                  <small>
-                    {t('checkout.perPackage', {
-                      price: formatPrice(settings.homePrice, lang),
-                      total: formatPrice(packages * settings.homePrice, lang),
-                    })}
-                  </small>
-                </button>
-                <button
-                  className={`delivery-card${form.delivery === 'desk' ? ' is-active' : ''}`}
-                  type="button"
-                  onClick={() => update('delivery', 'desk')}
-                >
-                  <strong>{t('checkout.desk')}</strong>
-                  <small>
-                    {t('checkout.perPackage', {
-                      price: formatPrice(settings.deskPrice, lang),
-                      total: formatPrice(packages * settings.deskPrice, lang),
-                    })}
-                  </small>
-                </button>
-              </div>
-            </div>
+            <DeliveryChoices
+              wilayaCode={form.wilaya}
+              value={form.delivery}
+              packages={packages}
+              onChange={(mode) => update('delivery', mode)}
+            />
 
             <label>
               {t('checkout.note')}
-              <textarea rows="2" value={form.note} onChange={(event) => update('note', event.target.value)} />
+              <textarea rows="2" maxLength={MAX_NOTE} value={form.note} onChange={(event) => update('note', event.target.value)} />
             </label>
+            <OrderGuardFields website={form.website} onWebsite={(value) => update('website', value)} />
 
             <div className="consent-box">
               <span className="field-label">{t('checkout.consentTitle')}</span>
@@ -262,8 +261,9 @@ export default function Checkout({
 
             {error && <p className="form-error">{error}</p>}
 
+            {!confirmReady && <p className="muted-note">{t('checkout.needComplete')}</p>}
             <button className="btn btn-dark" type="submit" disabled={!confirmReady || submitting}>
-              {t('checkout.confirm')}
+              {submitting ? t('checkout.sending') : t('checkout.confirm')}
             </button>
           </form>
 
@@ -343,11 +343,11 @@ export default function Checkout({
             </div>
             <div className="summary-row">
               <span>{t('checkout.delivery')}</span>
-              <strong>{formatPrice(deliveryPrice, lang)}</strong>
+              <strong>{quotedDelivery == null ? t('checkout.unavailableShort') : formatPrice(deliveryPrice, lang)}</strong>
             </div>
             <div className="summary-row total">
               <span>{t('checkout.total')}</span>
-              <strong>{formatPrice(total, lang)}</strong>
+              <strong>{quotedDelivery == null ? t('checkout.unavailableShort') : formatPrice(total, lang)}</strong>
             </div>
           </aside>
         </div>

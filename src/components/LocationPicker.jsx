@@ -30,7 +30,8 @@ export default function LocationPicker({
       (option) =>
         fold(option.label).includes(needle) ||
         fold(option.hint).includes(needle) ||
-        fold(option.search).includes(needle),
+        fold(option.search).includes(needle) ||
+        fold(option.note).includes(needle),
     )
   }, [options, query])
 
@@ -70,9 +71,7 @@ export default function LocationPicker({
       >
         <span>
           {selected
-            ? selected.hint
-              ? `${selected.hint} — ${selected.label}`
-              : selected.label
+            ? `${selected.hint ? `${selected.hint} — ${selected.label}` : selected.label}${selected.note ? ` · ${selected.note}` : ''}`
             : disabled
               ? disabledPlaceholder || placeholder
               : placeholder}
@@ -92,7 +91,7 @@ export default function LocationPicker({
             {results.map((option) => (
               <button
                 key={option.id}
-                className={`choice-option${option.hint ? '' : ' is-plain'}${value === option.id ? ' is-active' : ''}`}
+                className={`choice-option${option.hint ? '' : ' is-plain'}${value === option.id ? ' is-active' : ''}${option.unavailable ? ' is-unavailable' : ''}`}
                 type="button"
                 role="option"
                 aria-selected={value === option.id}
@@ -103,7 +102,10 @@ export default function LocationPicker({
                 }}
               >
                 {option.hint && <strong>{option.hint}</strong>}
-                <span>{option.label}</span>
+                <span>
+                  {option.label}
+                  {option.note ? <em className="choice-note">{option.note}</em> : null}
+                </span>
               </button>
             ))}
             {results.length === 0 && <p className="choice-empty">{emptyText}</p>}

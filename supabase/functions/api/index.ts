@@ -40,7 +40,7 @@ Deno.serve(async (req) => {
 
   try {
     if (SHOP_ACTIONS.has(action)) {
-      return await handleShop(action, body, supabaseAdmin)
+      return await handleShop(action, body, supabaseAdmin, req)
     }
 
     if (action === 'imagekit.auth' || action === 'imagekit.discard' || action === 'imagekit.cleanup') {
@@ -52,7 +52,7 @@ Deno.serve(async (req) => {
 
     const session =
       action === 'staff.login' ? null : await lookupSession(readBearerToken(req), supabaseAdmin)
-    return await handleAdmin(action, body, supabaseAdmin, session)
+    return await handleAdmin(action, body, supabaseAdmin, session, req)
   } catch {
     return fail(CODES.server, 'Server error', 500)
   }

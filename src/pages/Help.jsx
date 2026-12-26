@@ -1,16 +1,17 @@
-import { formatPrice, shopContact } from '../data/catalog.js'
+import { shopContact } from '../data/catalog.js'
 import { useLang } from '../lib/i18n.js'
+import NotFound from './NotFound.jsx'
 
 export default function Help({ page, settings }) {
-  const { t, loc, lang } = useLang()
+  const { t, loc } = useLang()
   const pages = {
     livraison: {
       eyebrow: t('help.eyebrow'),
       title: t('help.shippingTitle'),
       intro: t('help.shippingIntro'),
       blocks: [
-        [t('help.home'), t('help.homeText', { price: formatPrice(settings.homePrice, lang) })],
-        [t('help.desk'), t('help.deskText', { price: formatPrice(settings.deskPrice, lang) })],
+        [t('help.home'), t('help.homeText')],
+        [t('help.desk'), t('help.deskText')],
         [t('help.delay'), t('help.delayText')],
       ],
     },
@@ -31,7 +32,7 @@ export default function Help({ page, settings }) {
       blocks: [
         [t('help.exchange'), t('help.exchangeText')],
         [t('help.return'), t('help.returnText')],
-        [t('help.contact'), t('help.contactText')],
+        [t('help.contact'), t('help.contactFacebook')],
       ],
     },
     faq: {
@@ -42,13 +43,7 @@ export default function Help({ page, settings }) {
         [t('help.faqOrder'), t('help.faqOrderText')],
         [t('help.faqPay'), t('help.faqPayText')],
         [t('help.faqSize'), t('help.faqSizeText')],
-        [
-          t('help.faqWilaya'),
-          t('help.faqWilayaText', {
-            home: formatPrice(settings.homePrice, lang),
-            desk: formatPrice(settings.deskPrice, lang),
-          }),
-        ],
+        [t('help.faqWilaya'), t('help.faqWilayaText')],
       ],
     },
     contact: {
@@ -67,7 +62,8 @@ export default function Help({ page, settings }) {
     },
   }
 
-  const content = pages[page] || pages.faq
+  const content = pages[page]
+  if (!content) return <NotFound />
 
   return (
     <main className="page">

@@ -3,4 +3,28 @@
   <url>
     <loc>https://dido-shop.github.io/</loc>
   </url>
+  <url>
+    <loc>https://dido-shop.github.io/#/boutique</loc>
+  </url>
+  <url>
+    <loc>https://dido-shop.github.io/#/categories</loc>
+  </url>
+  <url>
+    <loc>https://dido-shop.github.io/#/aide/livraison</loc>
+  </url>
+  <url>
+    <loc>https://dido-shop.github.io/#/aide/paiement</loc>
+  </url>
+  <url>
+    <loc>https://dido-shop.github.io/#/aide/retours</loc>
+  </url>
+  <url>
+    <loc>https://dido-shop.github.io/#/aide/faq</loc>
+  </url>
+  <url>
+    <loc>https://dido-shop.github.io/#/aide/contact</loc>
+  </url>
+  <url>
+    <loc>https://dido-shop.github.io/#/commande/suivi</loc>
+  </url>
 </urlset>

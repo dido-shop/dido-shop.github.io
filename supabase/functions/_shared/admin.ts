@@ -10,6 +10,8 @@ import {
 } from './auth.ts'
 import { deleteUnusedImagekitUrls } from './imagekit.ts'
 import { smallImageUrl } from './images.ts'
+import { readRequestMeta } from './guard.ts'
+import { deletePushSubscription, notifyStaff, savePushSubscription, vapidPublicKey } from './push.ts'
 
 type Json = Record<string, unknown>
 type I18n = { fr: string; en: string; ar: string }
@@ -61,8 +63,6 @@ type ProductRow = {
 
 type SettingsRow = {
   id: number
-  home_price: number
-  desk_price: number
   hours: unknown
   hero_kicker: unknown
   hero_title: unknown
@@ -94,6 +94,10 @@ type OrderRow = {
   delivery_price: number
   total: number
   created_at: string
+  client_ip?: string | null
+  forwarded_for?: string | null
+  user_agent?: string | null
+  consent?: boolean | null
 }
 
 type OrderItemRow = {
@@ -160,8 +164,6 @@ type AdminCategory = {
 }
 
 type AdminSettings = {
-  homePrice: number
-  deskPrice: number
   hours: I18n
   heroKicker: I18n
   heroTitle: I18n
@@ -196,6 +198,9 @@ const CONFIRMER_ACTIONS = new Set([
   'admin.notes.list',
   'admin.note.create',
   'admin.note.handled',
+  'admin.push.key',
+  'admin.push.subscribe',
+  'admin.push.unsubscribe',
 ])
 const STAFF_ACTIONS = new Set(['staff.login', 'staff.logout', 'staff.session'])
 
@@ -204,9 +209,10 @@ export async function handleAdmin(
   body: Json,
   supabaseAdmin: SupabaseAdmin,
   session: StaffSession | null,
+  req?: Request,
 ) {
   try {
-    if (action === 'staff.login') return await loginStaff(body || {}, supabaseAdmin)
+    if (action === 'staff.login') return await loginStaff(body || {}, supabaseAdmin, req)
     if (action === 'staff.logout') {
       return await logoutStaff(String(body?.token || body?.sessionToken || ''), supabaseAdmin, session)
     }
@@ -253,6 +259,8 @@ export async function handleAdmin(
         return await adminProductSave(body, supabaseAdmin)
       case 'admin.product.delete':
         return await adminProductDelete(body, supabaseAdmin)
+      case 'admin.product.move':
+        return await adminCatalogMove(body, supabaseAdmin, 'products')
       case 'admin.categories.list':
         return await adminCategoriesList(body, supabaseAdmin)
       case 'admin.category.get':
@@ -263,6 +271,8 @@ export async function handleAdmin(
         return await adminCategorySave(body, supabaseAdmin)
       case 'admin.category.delete':
         return await adminCategoryDelete(body, supabaseAdmin)
+      case 'admin.category.move':
+        return await adminCatalogMove(body, supabaseAdmin, 'categories')
       case 'admin.settings.get':
         return await adminSettingsGet(supabaseAdmin)
       case 'admin.settings.save':
@@ -273,6 +283,12 @@ export async function handleAdmin(
         return await adminStaffSave(body, supabaseAdmin)
       case 'admin.usage':
         return await adminUsage(supabaseAdmin)
+      case 'admin.push.key':
+        return ok({ publicKey: vapidPublicKey() })
+      case 'admin.push.subscribe':
+        return await adminPushSubscribe(body, supabaseAdmin, session, req)
+      case 'admin.push.unsubscribe':
+        return await adminPushUnsubscribe(body, supabaseAdmin, session)
       default:
         return fail(CODES.validation, 'Unknown action', 400)
     }
@@ -340,7 +356,7 @@ async function adminDashboard(body: Json, supabaseAdmin: SupabaseAdmin) {
   const lang = readLang(body.lang)
   const [{ data: orderRows, error: orderError }, { data: productRows, error: productError }, { count: categoryCount, error: categoryError }] =
     await Promise.all([
-      supabaseAdmin.from('orders').select('id, customer, phone, wilaya_code, wilaya, status, total, delivery, created_at').order('created_at', { ascending: false }),
+      supabaseAdmin.from('orders').select('id, customer, phone, wilaya_code, wilaya, status, total, subtotal, packages, delivery, created_at').order('created_at', { ascending: false }),
       supabaseAdmin.from('products').select('id, name, available, main_color_id'),
       supabaseAdmin.from('categories').select('id', { count: 'exact', head: true }),
     ])
@@ -348,7 +364,7 @@ async function adminDashboard(body: Json, supabaseAdmin: SupabaseAdmin) {
   if (productError) return fail(CODES.server, productError.message || 'Could not load products', 500)
   if (categoryError) return fail(CODES.server, categoryError.message || 'Could not load categories', 500)
 
-  const orders = (orderRows || []) as Array<Pick<OrderRow, 'id' | 'customer' | 'phone' | 'wilaya_code' | 'wilaya' | 'status' | 'total' | 'delivery' | 'created_at'>>
+  const orders = (orderRows || []) as Array<Pick<OrderRow, 'id' | 'customer' | 'phone' | 'wilaya_code' | 'wilaya' | 'status' | 'total' | 'subtotal' | 'packages' | 'delivery' | 'created_at'>>
   const products = (productRows || []) as Array<{ id: string; name: unknown; available: boolean; main_color_id: string | null }>
   const activeOrders = orders.filter((order) => order.status !== 'Annulée')
   const revenue = activeOrders.reduce((sum, order) => sum + Number(order.total || 0), 0)
@@ -381,6 +397,14 @@ async function adminDashboard(body: Json, supabaseAdmin: SupabaseAdmin) {
       .slice(0, 5)
       .map(([label, value]) => ({ label, value })),
     latestOrders: orders.slice(0, 6).map((order) => orderListRow(order, lang)),
+    orderMoney: orders.map((order) => ({
+      status: order.status,
+      subtotal: Number(order.subtotal || 0),
+      packages: Number(order.packages || 1),
+      wilayaCode: order.wilaya_code || '',
+      delivery: order.delivery,
+      total: Number(order.total || 0),
+    })),
     unavailableProducts: unavailable.map((product) => ({
       id: product.id,
       name: localize(product.name, lang),
@@ -396,7 +420,7 @@ async function adminOrdersList(body: Json, supabaseAdmin: SupabaseAdmin) {
   let query = applyOrderFilters(
     supabaseAdmin
       .from('orders')
-      .select('id, customer, phone, wilaya_code, wilaya, total, status, created_at, delivery', { count: 'exact' })
+      .select('id, customer, phone, wilaya_code, wilaya, total, subtotal, packages, status, created_at, delivery', { count: 'exact' })
       .order('created_at', { ascending: false }),
     body,
   )
@@ -453,8 +477,7 @@ async function adminOrderItems(body: Json, supabaseAdmin: SupabaseAdmin, session
   const current = await loadOrder(supabaseAdmin, id)
   if (!current) return fail(CODES.notFound, 'Order not found', 404)
 
-  const [products, settings] = await Promise.all([loadProducts(supabaseAdmin), loadSettings(supabaseAdmin)])
-  if (!settings) return fail(CODES.server, 'Settings are missing', 500)
+  const products = await loadProducts(supabaseAdmin)
 
   const nextItems = []
   for (const raw of items) {
@@ -479,9 +502,6 @@ async function adminOrderItems(body: Json, supabaseAdmin: SupabaseAdmin, session
 
   const subtotal = nextItems.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0)
   const packages = packageCount(nextItems)
-  const unit = isDeskDelivery(current.delivery) ? settings.deskPrice : settings.homePrice
-  const deliveryPrice = packages * unit
-  const total = subtotal + deliveryPrice
 
   const { error: deleteError } = await supabaseAdmin.from('order_items').delete().eq('order_id', id)
   if (deleteError) return fail(CODES.server, deleteError.message || 'Could not update items', 500)
@@ -506,8 +526,8 @@ async function adminOrderItems(body: Json, supabaseAdmin: SupabaseAdmin, session
     .update({
       subtotal,
       packages,
-      delivery_price: deliveryPrice,
-      total,
+      delivery_price: 0,
+      total: subtotal,
     })
     .eq('id', id)
   if (orderError) return fail(CODES.server, orderError.message || 'Could not update order totals', 500)
@@ -594,8 +614,40 @@ async function adminNoteCreate(body: Json, supabaseAdmin: SupabaseAdmin, session
   const { error } = await supabaseAdmin.from('order_notes').insert(note)
   if (error) return fail(CODES.server, error.message || 'Could not save note', 500)
   await insertHistory(supabaseAdmin, orderId, session, 'note', { text })
+  if (session.role === 'confirmer') {
+    try {
+      await notifyStaff(supabaseAdmin, 'admin-note', {
+        title: `Note de ${session.name}`,
+        body: `${orderId} · ${text.slice(0, 80)}`,
+        url: `./#/admin/notes/${note.id}?commande=${orderId}`,
+      })
+    } catch {
+      /* note is already saved */
+    }
+  }
   const payload = await orderScreenPayload(supabaseAdmin, orderId, readLang(body.lang))
   return ok({ note: slimNote(mapNote(note as NoteRow)), ...(payload || { order: null }) })
+}
+
+async function adminPushSubscribe(
+  body: Json,
+  supabaseAdmin: SupabaseAdmin,
+  session: StaffSession,
+  req?: Request,
+) {
+  const saved = await savePushSubscription(
+    supabaseAdmin,
+    session.id,
+    body,
+    req ? readRequestMeta(req).userAgent : '',
+  )
+  if (!saved) return fail(CODES.validation, 'Notification subscription is incomplete', 400)
+  return ok({ subscribed: true })
+}
+
+async function adminPushUnsubscribe(body: Json, supabaseAdmin: SupabaseAdmin, session: StaffSession) {
+  await deletePushSubscription(supabaseAdmin, session.id, String(body.endpoint || '').trim())
+  return ok({ subscribed: false })
 }
 
 async function adminNoteHandled(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -987,12 +1039,7 @@ async function adminSettingsSave(body: Json, supabaseAdmin: SupabaseAdmin) {
     return fail(CODES.validation, 'Settings texts must be filled in French, English and Arabic', 400)
   }
 
-  const homePrice = Number(input.homePrice ?? input.home_price)
-  const deskPrice = Number(input.deskPrice ?? input.desk_price)
   const row = {
-    id: 1,
-    home_price: Number.isFinite(homePrice) ? Math.max(0, Math.round(homePrice)) : 0,
-    desk_price: Number.isFinite(deskPrice) ? Math.max(0, Math.round(deskPrice)) : 0,
     hours,
     hero_kicker: heroKicker,
     hero_title: heroTitle,
@@ -1001,10 +1048,10 @@ async function adminSettingsSave(body: Json, supabaseAdmin: SupabaseAdmin) {
     shop_open: input.shopOpen !== false && input.shop_open !== false,
   }
 
-  const { error } = await supabaseAdmin.from('settings').upsert(row)
+  const { error } = await supabaseAdmin.from('settings').update(row).eq('id', 1)
   if (error) return fail(CODES.server, error.message || 'Could not save settings', 500)
   const settings = await loadSettings(supabaseAdmin)
-  return ok({ settings: settings || mapSettings(row as SettingsRow) })
+  return ok({ settings: settings || mapSettings({ id: 1, ...row } as SettingsRow) })
 }
 
 async function adminStaffList(body: Json, supabaseAdmin: SupabaseAdmin) {
@@ -1255,6 +1302,32 @@ async function insertHistory(
   if (error) throw new Error(error.message || 'Could not save history')
 }
 
+async function adminCatalogMove(body: Json, supabaseAdmin: SupabaseAdmin, table: 'products' | 'categories') {
+  const id = String(body.id ?? '').trim()
+  const direction = body.direction === 'down' ? 1 : body.direction === 'up' ? -1 : 0
+  if (!id || !direction) return fail(CODES.validation, 'Move is incomplete', 400)
+
+  const { data, error } = await supabaseAdmin.from(table).select('id, sort_order').order('sort_order', { ascending: true }).order('id', { ascending: true })
+  if (error) return fail(CODES.server, error.message || 'Could not load order', 500)
+  const rows = ((data || []) as Array<{ id: string; sort_order: number }>).slice()
+  const index = rows.findIndex((row) => row.id === id)
+  const swapIndex = index + direction
+  if (index < 0 || swapIndex < 0 || swapIndex >= rows.length) return ok({ id, moved: false })
+
+  const current = rows[index]
+  const other = rows[swapIndex]
+  const currentOrder = Number(current.sort_order || 0)
+  const otherOrder = Number(other.sort_order || 0)
+  const nextCurrent = currentOrder === otherOrder ? otherOrder + direction : otherOrder
+  const nextOther = currentOrder === otherOrder ? currentOrder : currentOrder
+
+  const first = await supabaseAdmin.from(table).update({ sort_order: nextCurrent }).eq('id', current.id)
+  if (first.error) return fail(CODES.server, first.error.message || 'Could not move item', 500)
+  const second = await supabaseAdmin.from(table).update({ sort_order: nextOther }).eq('id', other.id)
+  if (second.error) return fail(CODES.server, second.error.message || 'Could not move item', 500)
+  return ok({ id, moved: true })
+}
+
 async function nextSortOrder(supabaseAdmin: SupabaseAdmin, table: string, prepend: boolean) {
   const { data, error } = await supabaseAdmin.from(table).select('sort_order')
   if (error) throw new Error(error.message || 'Could not allocate sort order')
@@ -1264,14 +1337,18 @@ async function nextSortOrder(supabaseAdmin: SupabaseAdmin, table: string, prepen
 }
 
 function orderListRow(
-  order: Pick<OrderRow, 'id' | 'customer' | 'phone' | 'wilaya_code' | 'wilaya' | 'total' | 'status'>,
+  order: Pick<OrderRow, 'id' | 'customer' | 'phone' | 'wilaya_code' | 'wilaya' | 'total' | 'subtotal' | 'packages' | 'delivery' | 'status'>,
   lang: Lang,
 ) {
   return {
     id: order.id,
     customer: order.customer,
     phone: order.phone,
+    wilayaCode: order.wilaya_code || '',
     wilaya: localizedWilaya(order.wilaya_code, order.wilaya, lang),
+    delivery: order.delivery,
+    packages: Number(order.packages || 1),
+    subtotal: Number(order.subtotal || 0),
     total: Number(order.total || 0),
     status: order.status,
   }
@@ -1308,10 +1385,13 @@ function localizeOrder(order: ReturnType<typeof mapOrder>, lang: Lang) {
     commune: localizedCommune(order.wilayaCode, order.commune, lang),
     delivery: order.delivery,
     note: order.note,
+    clientIp: order.clientIp,
+    forwardedFor: order.forwardedFor,
+    userAgent: order.userAgent,
+    consent: order.consent === true,
     status: order.status,
     subtotal: order.subtotal,
     packages: order.packages,
-    deliveryPrice: order.deliveryPrice,
     total: order.total,
     date: order.date,
     createdAt: order.createdAt,
@@ -1381,8 +1461,6 @@ async function orderScreenPayload(supabaseAdmin: SupabaseAdmin, id: string, lang
     order: localizeOrder(withItemImages(order, products), lang),
     products: products.map((product) => slimOrderProduct(product, lang)),
     settings: {
-      homePrice: settings?.homePrice ?? 800,
-      deskPrice: settings?.deskPrice ?? 600,
       shopOpen: settings?.shopOpen !== false,
     },
   }
@@ -1390,7 +1468,9 @@ async function orderScreenPayload(supabaseAdmin: SupabaseAdmin, id: string, lang
 
 function localizedWilaya(code: unknown, fallback: unknown, lang: Lang) {
   const wilayas = (locations as { wilayas: Array<{ code: string; fr: string; en: string; ar: string }> }).wilayas
-  const match = wilayas.find((wilaya) => wilaya.code === String(code || '') || wilaya.fr === String(fallback || ''))
+  const raw = String(code || '')
+  const padded = /^\d{1,2}$/.test(raw) ? raw.padStart(2, '0') : raw
+  const match = wilayas.find((wilaya) => wilaya.code === padded || wilaya.fr === String(fallback || ''))
   return match ? localize(match, lang) : String(fallback || '')
 }
 
@@ -1428,6 +1508,9 @@ function applyOrderFilters(query: any, body: Json) {
     const phone = search.replace(/\D/g, '')
     const filters = [`id.ilike.%${search}%`, `customer.ilike.%${search}%`, `wilaya.ilike.%${search}%`, `commune.ilike.%${search}%`]
     if (phone.length >= 2) filters.push(`phone.ilike.%${phone}%`)
+    if (search.includes('.') || search.includes(':')) {
+      filters.push(`client_ip.ilike.%${search}%`, `forwarded_for.ilike.%${search}%`)
+    }
     query = query.or(filters.join(','))
   }
   return query
@@ -1587,10 +1670,13 @@ function mapOrder(row: OrderRow, items: OrderItemRow[], notes: NoteRow[], histor
     commune: row.commune,
     delivery: row.delivery,
     note: row.note || '',
+    clientIp: row.client_ip || '',
+    forwardedFor: row.forwarded_for || '',
+    userAgent: row.user_agent || '',
+    consent: row.consent === true,
     status: row.status,
     subtotal: Number(row.subtotal || 0),
     packages: Number(row.packages || 1),
-    deliveryPrice: Number(row.delivery_price || 0),
     total: Number(row.total || 0),
     date: dateIso,
     dateIso,
@@ -1687,8 +1773,6 @@ function mapCategory(row: CategoryRow): AdminCategory {
 
 function mapSettings(row: SettingsRow): AdminSettings {
   return {
-    homePrice: Number(row.home_price ?? 800),
-    deskPrice: Number(row.desk_price ?? 600),
     hours: asI18n(row.hours),
     heroKicker: asI18n(row.hero_kicker),
     heroTitle: asI18n(row.hero_title),

@@ -264,8 +264,6 @@ export function shopImageSrc(url, width) {
 }
 
 export const defaultSettings = {
-  homePrice: 800,
-  deskPrice: 600,
   hours: { fr: 'Tous les jours, 9h — 20h', en: 'Every day, 9am — 8pm', ar: 'كل يوم، 9 ص — 8 م' },
   heroKicker: { fr: 'Nouvelle saison', en: 'New season', ar: 'موسم جديد' },
   heroTitle: { fr: 'Collection', en: 'Collection', ar: 'مجموعة' },

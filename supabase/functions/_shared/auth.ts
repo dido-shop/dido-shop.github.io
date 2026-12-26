@@ -1,4 +1,5 @@
 import { CODES, fail, ok } from './envelope.ts'
+import { allowRate, readRequestMeta } from './guard.ts'
 
 export type StaffRole = 'admin' | 'confirmer'
 
@@ -49,7 +50,7 @@ export function publicSession(row: Pick<StaffRow, 'id' | 'name' | 'username' | '
   }
 }
 
-export async function loginStaff(body: Json, supabaseAdmin: SupabaseAdmin) {
+export async function loginStaff(body: Json, supabaseAdmin: SupabaseAdmin, req?: Request) {
   const username = String(body.username ?? '')
     .trim()
     .toLowerCase()
@@ -57,6 +58,14 @@ export async function loginStaff(body: Json, supabaseAdmin: SupabaseAdmin) {
   if (!username || !password) {
     return fail(CODES.validation, 'Username and password are required', 400)
   }
+
+  const meta = req ? readRequestMeta(req) : { clientIp: '', forwardedFor: '', userAgent: '' }
+  if (meta.clientIp) {
+    const ipOk = await allowRate(supabaseAdmin, `login-ip:${meta.clientIp}`, 15 * 60, 20)
+    if (!ipOk) return fail(CODES.conflict, 'Too many requests', 429)
+  }
+  const userOk = await allowRate(supabaseAdmin, `login-user:${username || 'unknown'}`, 15 * 60, 8)
+  if (!userOk) return fail(CODES.conflict, 'Too many requests', 429)
 
   const staff = await authenticateStaff(supabaseAdmin, username, password)
   if (!staff) {
@@ -80,6 +89,8 @@ export async function loginStaff(body: Json, supabaseAdmin: SupabaseAdmin) {
   if (error) {
     return fail(CODES.server, error.message || 'Could not create session', 500)
   }
+
+  await supabaseAdmin.from('staff').update({ last_login_at: new Date().toISOString() }).eq('id', staff.id)
 
   return ok({ token, session })
 }

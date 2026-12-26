@@ -8,7 +8,7 @@ import { IconClose } from './Icons.jsx'
 
 gsap.registerPlugin(useGSAP)
 
-export default function VariantSheet({ product, open, onClose, onConfirm }) {
+export default function VariantSheet({ product, open, onClose, onConfirm, onBuyNow }) {
   const { t, loc, lang } = useLang()
   const rootRef = useRef(null)
   const overlayRef = useRef(null)
@@ -19,7 +19,7 @@ export default function VariantSheet({ product, open, onClose, onConfirm }) {
   useEffect(() => {
     if (!open || !product) return
     setSize(defaultSize(product))
-    setColorId(product.colors?.[0]?.id || '')
+    setColorId(product.mainColorId || product.colors?.[0]?.id || '')
   }, [open, product])
 
   useEffect(() => {
@@ -92,7 +92,7 @@ export default function VariantSheet({ product, open, onClose, onConfirm }) {
         <div className="variant-sheet-head">
           <img src={shopImageSrc(cover.image, 480)} alt={loc(product.name)} decoding="async" style={{ objectPosition: cover.focus }} />
           <div>
-            <p className="eyebrow">{t('sheet.add')}</p>
+            <p className="eyebrow">{t('card.buy')}</p>
             <h2 id="variant-sheet-title">{loc(product.name)}</h2>
             <strong>{formatPrice(product.price, lang)}</strong>
           </div>
@@ -134,13 +134,14 @@ export default function VariantSheet({ product, open, onClose, onConfirm }) {
           </div>
         </div>
 
-        <button
-          className="btn btn-dark"
-          type="button"
-          onClick={() => onConfirm({ size, colorId })}
-        >
-          {t('sheet.add')}
-        </button>
+        <div className="variant-sheet-actions">
+          <button className="btn btn-soft" type="button" onClick={() => onConfirm({ size, colorId })}>
+            {t('sheet.add')}
+          </button>
+          <button className="btn btn-dark" type="button" onClick={() => onBuyNow?.({ size, colorId })}>
+            {t('sheet.buyNow')}
+          </button>
+        </div>
       </div>
     </div>,
     document.body,
